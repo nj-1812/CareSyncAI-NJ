@@ -1,0 +1,149 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  
+  --color-med-primary: #0F2D52;
+  --color-med-secondary: #1E4D8C;
+  --color-med-accent: #4DA3FF;
+  --color-med-bg: #FFFFFF;
+  --color-med-bg-sec: #F8FAFC;
+  --color-med-card: #EEF4FB;
+  
+  --color-med-text-prim: #0F172A;
+  --color-med-text-sec: #475569;
+  --color-med-text-mute: #94A3B8;
+  
+  --color-med-success: #22C55E;
+  --color-med-warning: #F59E0B;
+  --color-med-error: #EF4444;
+}
+
+/* Animations for critical pulsing, alerts sliding, and breathing glows */
+@keyframes criticalPulse {
+  0%, 100% {
+    box-shadow: 0 0 12px rgba(239, 68, 68, 0.4);
+    border-color: rgba(239, 68, 68, 0.8);
+  }
+  50% {
+    box-shadow: 0 0 24px rgba(239, 68, 68, 0.8), 0 0 4px rgba(239, 68, 68, 0.4);
+    border-color: rgba(239, 68, 68, 1);
+  }
+}
+
+@keyframes textPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes breatheGlow {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(77, 163, 255, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 20px rgba(77, 163, 255, 0.6);
+  }
+}
+
+@keyframes flashRed {
+  0%, 100% {
+    background-color: transparent;
+  }
+  50% {
+    background-color: rgba(239, 68, 68, 0.15);
+  }
+}
+
+.critical-card-glow {
+  animation: criticalPulse 2s infinite ease-in-out;
+}
+
+.flash-alert {
+  animation: flashRed 0.5s 3 ease-in-out;
+}
+
+.text-pulse-critical {
+  animation: textPulse 1s infinite ease-in-out;
+}
+
+.btn-breathe-glow {
+  animation: breatheGlow 3s infinite ease-in-out;
+}
+
+@keyframes loadingBarProgress {
+  0% {
+    width: 0%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+.animate-loading-bar {
+  animation: loadingBarProgress 3.5s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes scanline {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+.animate-scanline {
+  animation: scanline 8s linear infinite;
+}
+
+@keyframes heartbeatPulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+    filter: drop-shadow(0 0 8px #06b6d4);
+  }
+}
+
+.animate-heartbeat-glowing {
+  animation: heartbeatPulse 1.2s infinite ease-in-out;
+}
+
+/* Styled scrollbar for clinical feeds */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #F8FAFC;
+}
+::-webkit-scrollbar-thumb {
+  background: #EEF4FB;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+@keyframes customFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: customFadeIn 500ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+

@@ -1,0 +1,6 @@
+{
+  "name": "CareSync AI",
+  "description": "AI-Powered Critical Patient Monitoring & Response Intelligence System for hospital ICU/ward use.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_AI_API"]
+}
