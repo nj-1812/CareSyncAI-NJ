@@ -41,17 +41,21 @@ interface Patient {
 
 interface PpgSensorViewProps {
   patients: Patient[];
+  /** Patient pre-selected as the transmit target (e.g. when opened from a bedside card). */
+  initialPatientId?: string | null;
   onUpdatePatientVitals?: (patientId: string, updatedVitals: Partial<Vitals>) => void;
 }
 
-export function PpgSensorView({ patients, onUpdatePatientVitals }: PpgSensorViewProps) {
+export function PpgSensorView({ patients, initialPatientId, onUpdatePatientVitals }: PpgSensorViewProps) {
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
   const [isMeasuring, setIsMeasuring] = useState<boolean>(false);
   
   // Settings
   const [sensorSource, setSensorSource] = useState<"webcam" | "simulator">("simulator");
   const [targetHeartRate, setTargetHeartRate] = useState<number>(75);
-  const [selectedPatientId, setSelectedPatientId] = useState<string>("");
+  const [selectedPatientId, setSelectedPatientId] = useState<string>(
+    initialPatientId && patients.some(p => p.id === initialPatientId) ? initialPatientId : ""
+  );
   const [noiseLevel, setNoiseLevel] = useState<number>(10); // Percent noise to inject in simulator
   const [arrhythmia, setArrhythmia] = useState<"none" | "pvc" | "brady" | "tachy">("none");
 
@@ -556,7 +560,7 @@ export function PpgSensorView({ patients, onUpdatePatientVitals }: PpgSensorView
                   className="bg-neutral-950 border border-neutral-800 rounded px-2 py-1 text-[10px] font-mono text-neutral-300 focus:outline-none"
                 >
                   <option value="simulator">Ward Bed Simulator</option>
-                  <option value="webcam">Wcbcam Spectrograph</option>
+                  <option value="webcam">Webcam Spectrograph</option>
                 </select>
               </div>
 

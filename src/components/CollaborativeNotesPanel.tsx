@@ -1,18 +1,12 @@
-import React, { useState, useEffect, useRef } from "react";
+import type { CollabTransport } from "../lib/collab";
+import React, { useState, useEffect } from "react";
 import { MessageSquare, Send, User, Clock } from "lucide-react";
-
-interface Note {
-  id: number;
-  patient_id: string;
-  note_text: string;
-  author: string;
-  timestamp: string;
-}
+import { addNote, listNotes, type Note, type NotesMode } from "../lib/notes";
 
 interface CollaborativeNotesPanelProps {
   patientId: string;
   currentUsername: string;
-  ws: WebSocket | null;
+  ws: CollabTransport | null;
 }
 
 export function CollaborativeNotesPanel({
@@ -21,142 +15,140 @@ export function CollaborativeNotesPanel({
   ws
 }: CollaborativeNotesPanelProps) {
   const [notes, setNotes] = useState<Note[]>([]);
+  const [mode, setMode] = useState<NotesMode | null>(null);
   const [inputText, setInputText] = useState("");
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  const isInitialMount = useRef(true);
 
-  // Fetch patient annotations from DB
+  // Load notes for this patient (shared store when configured, otherwise this browser).
   useEffect(() => {
     let active = true;
-    const fetchNotes = async () => {
-      setLoading(true);
-      try {
-        const res = await fetch(`/api/patients/${patientId}/notes`);
-        if (res.ok && active) {
-          const data = await res.json();
-          // Sort newest first
-          const sorted = data.sort((a: Note, b: Note) => 
-            new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-          );
-          setNotes(sorted);
-        }
-      } catch (err) {
-        console.error("Notes fetch error:", err);
-      } finally {
+    setLoading(true);
+    listNotes(patientId)
+      .then(result => {
+        if (!active) return;
+        setNotes(result.notes);
+        setMode(result.mode);
+        setErrorText(null);
+      })
+      .catch(err => {
+        if (active) setErrorText(err instanceof Error ? err.message : "Could not load notes.");
+      })
+      .finally(() => {
         if (active) setLoading(false);
-      }
-    };
-
-    fetchNotes();
+      });
     return () => {
       active = false;
     };
   }, [patientId, refreshTrigger]);
 
-  // Hook into central WebSocket syncing trigger
+  // Reload when another clinician (or another tab) adds a note for this patient.
   useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      return;
-    }
-
     const handleSync = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (customEvent.detail && customEvent.detail.patientId === patientId) {
-        setRefreshTrigger(prev => prev + 1);
-      }
+      const detail = (e as CustomEvent).detail;
+      if (detail && detail.patientId === patientId) setRefreshTrigger(prev => prev + 1);
     };
-
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === `caresync:notes:${patientId}`) setRefreshTrigger(prev => prev + 1);
+    };
     window.addEventListener("sync:notes", handleSync);
+    window.addEventListener("storage", handleStorage);
     return () => {
       window.removeEventListener("sync:notes", handleSync);
+      window.removeEventListener("storage", handleStorage);
     };
   }, [patientId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim() || loading) return;
-
     const textToSend = inputText.trim();
-    setInputText("");
-    setLoading(true);
+    if (!textToSend || saving) return;
 
+    setSaving(true);
+    setErrorText(null);
     try {
-      const response = await fetch(`/api/patients/${patientId}/notes`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          note_text: textToSend,
-          author: currentUsername
-        })
-      });
+      const { note, mode: savedMode } = await addNote(patientId, textToSend, currentUsername || "Staff");
+      setNotes(prev => [note, ...prev.filter(n => n.id !== note.id)]);
+      setMode(savedMode);
+      setInputText(""); // only clear once the note is safely stored
 
-      if (response.ok) {
-        // Optimistically update local notes
-        const rawSaved = await response.json();
-        setNotes(prev => [rawSaved, ...prev]);
-
-        // Broadcast to WebSocket collaboration channel
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({
-            type: "note:sync",
-            payload: {
-              patientId,
-              author: currentUsername
-            }
-          }));
-        }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "note:sync", payload: { patientId, author: currentUsername } }));
       }
     } catch (err) {
-      console.error("Failed to post note:", err);
+      setErrorText(err instanceof Error ? err.message : "Could not save the note.");
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
+  const modeLabel =
+    mode === "shared" ? "Shared with all clinicians" : mode === "local" ? "Saved in this browser only" : "Loading…";
+
   return (
     <div className="mt-3 bg-[#080D1A]/95 p-4 rounded-xl border border-teal-500/10 flex flex-col gap-3 font-sans max-w-full">
-      <div className="flex items-center justify-between border-b border-white/5 pb-2">
+      <div className="flex items-center justify-between border-b border-white/5 pb-2 gap-2">
         <h4 className="text-xs uppercase font-bold text-teal-400 flex items-center gap-2 font-mono">
-          <MessageSquare className="h-4 w-4 animate-pulse" />
-          Patient Clinical Clipboard & Interactive Notes
+          <MessageSquare className="h-4 w-4" />
+          Patient Clinical Clipboard &amp; Notes
         </h4>
-        <span className="text-[8px] font-mono text-slate-500 uppercase">
-          Synced across all devices
+        <span
+          className={`text-[8px] font-mono uppercase ${mode === "shared" ? "text-teal-300" : "text-amber-300"}`}
+          title={
+            mode === "local"
+              ? "No shared notes store is configured on this deployment, so notes stay in this browser."
+              : undefined
+          }
+        >
+          {modeLabel}
         </span>
       </div>
 
       {/* Input Form */}
       <form onSubmit={handleSubmit} className="flex gap-2 items-center">
+        <label htmlFor={`note-input-${patientId}`} className="sr-only">
+          Add a note for {patientId}
+        </label>
         <input
+          id={`note-input-${patientId}`}
           type="text"
           value={inputText}
+          maxLength={1000}
           onChange={(e) => setInputText(e.target.value)}
-          placeholder={`Add annotation for ${patientId}... (e.g. Resp shallow)`}
-          disabled={loading}
-          className="flex-grow bg-slate-950 border border-white/10 rounded-lg px-3 py-2 text-xs placeholder-slate-650 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500/25 text-white"
+          placeholder={`Add a note for ${patientId}… (e.g. Resp shallow)`}
+          disabled={saving}
+          className="flex-grow bg-slate-950 border border-white/10 rounded-lg px-3 py-2 text-xs placeholder-slate-500 focus:outline-none focus:border-teal-500 focus:ring-1 focus:ring-teal-500/25 text-white select-text"
         />
         <button
           type="submit"
-          disabled={loading || !inputText.trim()}
+          disabled={saving || !inputText.trim()}
+          aria-label="Save note"
+          title="Save note"
           className="bg-teal-500 hover:bg-teal-400 text-slate-950 p-2 rounded-lg font-bold flex items-center justify-center transition duration-150 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >
           <Send className="h-3.5 w-3.5" />
         </button>
       </form>
 
+      {errorText && (
+        <p role="alert" className="text-[10px] text-red-300 bg-red-950/40 border border-red-800/50 rounded px-2 py-1">
+          {errorText}
+        </p>
+      )}
+
       {/* Notes Stream */}
       <div className="flex flex-col gap-2 max-h-[160px] overflow-y-auto pr-1">
-        {notes.length === 0 ? (
+        {loading && notes.length === 0 ? (
+          <div className="py-4 text-center text-slate-500 text-[10px] uppercase font-mono tracking-wider">Loading notes…</div>
+        ) : notes.length === 0 ? (
           <div className="py-4 text-center text-slate-500 text-[10px] uppercase font-mono tracking-wider">
-            no notes logged for this patient
+            No notes logged for this patient
           </div>
         ) : (
           notes.map((note) => (
-            <div 
+            <div
               key={note.id}
               className="p-2 bg-slate-950/45 rounded-lg border border-white/5 flex flex-col gap-1 text-[11px] leading-relaxed animate-slide-in hover:border-teal-500/20 transition"
             >
@@ -165,14 +157,12 @@ export function CollaborativeNotesPanel({
                   <User className="h-2.5 w-2.5" /> {note.author}
                 </span>
                 <span className="flex items-center gap-1 text-[8.5px] font-normal text-slate-500">
-                  <Clock className="h-2.5 w-2.5" /> 
+                  <Clock className="h-2.5 w-2.5" />
                   {new Date(note.timestamp).toLocaleTimeString("en-US", { hour12: false })}{" "}
                   {new Date(note.timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                 </span>
               </div>
-              <p className="text-slate-200 select-text font-sans">
-                {note.note_text}
-              </p>
+              <p className="text-slate-200 select-text font-sans whitespace-pre-wrap break-words">{note.note_text}</p>
             </div>
           ))
         )}

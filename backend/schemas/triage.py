@@ -13,3 +13,6 @@ class TriageResponse(BaseModel):
     first_aid: str = Field(..., description="Interim stabilization directives")
     recommended_specialist: str = Field(..., description="Specialized doctor recommendation")
     confidence_score: float = Field(..., description="Matching confidence score %")
+    matched_symptoms: List[str] = Field(default_factory=list, description="Reported symptoms that matched the profile")
+    profile_symptom_count: int = Field(0, description="Number of symptoms in the matched profile")
+    risk_modifiers: List[str] = Field(default_factory=list, description="Age / comorbidity modifiers considered")

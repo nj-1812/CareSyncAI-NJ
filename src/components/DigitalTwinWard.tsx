@@ -412,7 +412,7 @@ export function DigitalTwinWard({ bedsData }: DigitalTwinWardProps) {
           </div>
           <div className="flex items-center gap-1.5 border-l border-blue-900/30 pl-3">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span className="text-emerald-400 font-semibold">Stable ({activeBeds.filter(b => b.fusionMetrics.severity === "Low").length})</span>
+            <span className="text-emerald-400 font-semibold">Low ({activeBeds.filter(b => b.fusionMetrics.severity === "Low").length})</span>
           </div>
         </div>
       </div>
@@ -427,7 +427,7 @@ export function DigitalTwinWard({ bedsData }: DigitalTwinWardProps) {
             <button
               key={bed.bedId}
               onClick={() => setSelectedBed(bed)}
-              className={`p-4 rounded-xl border-2 transition-all duration-200 cursor-pointer flex flex-col gap-3 relative overflow-hidden text-left w-full ${style.cardBg} ${isSelected ? 'border-sky-450 bg-[#0E1B35]/70 ring-1 ring-sky-500/40' : style.glow}`}
+              className={`p-4 rounded-xl border-2 transition-all duration-200 cursor-pointer flex flex-col gap-3 relative overflow-hidden text-left w-full ${style.cardBg} ${isSelected ? 'border-sky-400 bg-[#0E1B35]/70 ring-1 ring-sky-500/40' : style.glow}`}
             >
               
               {/* Bed ID & Triage Status tag */}
@@ -482,10 +482,17 @@ export function DigitalTwinWard({ bedsData }: DigitalTwinWardProps) {
                       Est. Time-to-Crash: <strong className="font-mono font-bold underline text-red-400">{bed.fusionMetrics.time_to_crash_mins}m</strong>
                     </span>
                   </div>
-                ) : (
+                ) : bed.fusionMetrics.severity === "Low" ? (
                   <div className="flex items-center gap-1.5 bg-emerald-950/20 p-2 rounded border border-emerald-900/25 text-emerald-200">
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                    <span className="text-[11px]">Homeostasis Stable (TTC Nom)</span>
+                    <span className="text-[11px]">Vitals in range — no deterioration forecast</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 bg-amber-950/20 p-2 rounded border border-amber-900/25 text-amber-200">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span className="text-[11px]">
+                      {bed.fusionMetrics.severity} risk — no imminent crash forecast
+                    </span>
                   </div>
                 )}
 
@@ -794,7 +801,7 @@ export function DigitalTwinWard({ bedsData }: DigitalTwinWardProps) {
                 <div>
                   <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider block">AI Risk Index</span>
                   <div className="text-lg font-mono font-bold block mt-1.5">
-                    <span className={activePoint.riskScore >= 7.0 ? "text-red-400" : activePoint.riskScore >= 4.0 ? "text-amber-400" : "text-emerald-450"}>
+                    <span className={activePoint.riskScore >= 7.0 ? "text-red-400" : activePoint.riskScore >= 4.0 ? "text-amber-400" : "text-emerald-400"}>
                       {activePoint.riskScore} <span className="text-[10px] text-slate-400">/10</span>
                     </span>
                   </div>

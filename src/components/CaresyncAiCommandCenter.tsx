@@ -1,31 +1,19 @@
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
+import { generatePatientHandover, SOURCE_LABEL, type ResultSource } from "../lib/api";
+import { overallRisk, RISK_RANK } from "../shared/clinical";
 import {
-  Activity,
   Shield,
   ShieldAlert,
   Sliders,
   AlertTriangle,
-  Play,
-  RotateCcw,
   Sparkles,
   RefreshCw,
-  Clock,
   UserCheck,
   TrendingUp,
   Brain,
   Cpu,
-  Heart,
-  Thermometer,
-  Eye,
   Terminal,
-  FileSpreadsheet,
-  AlertCircle,
-  CheckCircle2,
-  Lock,
-  Search,
-  ChevronRight,
-  UserX,
-  Stethoscope
+  FileSpreadsheet
 } from "lucide-react";
 
 // Types matching the existing CareSync schema
@@ -51,272 +39,123 @@ interface Patient {
   timeToCrash?: number; // Minutes
 }
 
-// Initial Command Center Patient Dataset with multi-modal observations
-const COMMAND_CENTER_PATIENTS: Patient[] = [
-  {
-    id: "PT-001",
-    name: "Eleanor Vance",
-    age: 72,
-    ward: "CCU",
-    admissionReason: "Chronic Obstructive Pulmonary Disease (COPD) exacerbation with hypercapnic strain risk.",
-    vitals: { spo2: 96, heartRate: 74, systolic: 125, diastolic: 78, temperature: 36.6, respiratoryRate: 16 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-002",
-    name: "Marcus Brody",
-    age: 58,
-    ward: "ICU-A",
-    admissionReason: "Severe Covid-19 viral pneumonia. Elevated fever spike risk and lung infiltration.",
-    vitals: { spo2: 92, heartRate: 88, systolic: 110, diastolic: 68, temperature: 38.1, respiratoryRate: 22 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-003",
-    name: "Sarah Connor",
-    age: 45,
-    ward: "ICU-B",
-    admissionReason: "Acute Bronchial Asthma exacerbation. Highly reactive airway disease.",
-    vitals: { spo2: 95, heartRate: 95, systolic: 105, diastolic: 70, temperature: 37.2, respiratoryRate: 18 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-004",
-    name: "Arthur Pendelton",
-    age: 79,
-    ward: "ICU-A",
-    admissionReason: "Urosepsis with high systemic inflammatory response syndrome (SIRS) score.",
-    vitals: { spo2: 94, heartRate: 108, systolic: 92, diastolic: 54, temperature: 38.9, respiratoryRate: 25 },
-    trend: "deteriorating",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: 40
-  },
-  {
-    id: "PT-005",
-    name: "Amina Al-Mansoor",
-    age: 63,
-    ward: "CCU",
-    admissionReason: "Acute Myocardial Infarction. Post-stents placement with transient arrhythmias.",
-    vitals: { spo2: 98, heartRate: 82, systolic: 142, diastolic: 88, temperature: 36.8, respiratoryRate: 14 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-006",
-    name: "Jameson Flint",
-    age: 38,
-    ward: "General",
-    admissionReason: "Multiple trauma with femur surgical repairs. High post-op fever potential.",
-    vitals: { spo2: 99, heartRate: 70, systolic: 118, diastolic: 76, temperature: 37.0, respiratoryRate: 15 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-007",
-    name: "Beverly Crusher",
-    age: 61,
-    ward: "ICU-B",
-    admissionReason: "Post-resection colon cancer surgery. Risk of anastomotic leak and sepsis.",
-    vitals: { spo2: 97, heartRate: 85, systolic: 120, diastolic: 75, temperature: 37.4, respiratoryRate: 17 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  },
-  {
-    id: "PT-008",
-    name: "Diana Prince",
-    age: 51,
-    ward: "General",
-    admissionReason: "Acute Pancreatitis with severe deep abdominal pain and high metabolic load.",
-    vitals: { spo2: 96, heartRate: 98, systolic: 130, diastolic: 82, temperature: 37.9, respiratoryRate: 19 },
-    trend: "stable",
-    isNoiseDetected: false,
-    noiseReason: "Normal Signal Quality",
-    timeToCrash: -1
-  }
-];
-
-// Helper definitions for camera / thermal descriptors
-const MOCK_CAMERA_FEEDSETS: Record<string, string> = {
-  "PT-001": "Patient quiet, semi-recumbent. Minimal accessory muscle work observed.",
-  "PT-002": "Patient actively breathing with mouth. Symmetrical chest expansion. Face looks flushed.",
-  "PT-003": "Patient restless, slightly repositioning. High shoulder motion detected.",
-  "PT-004": "Patient sleeping but shifting repeatedly. Profuse perspiration noted on camera. Highly flushed skin.",
-  "PT-005": "Patient quiet, reading terminal. Stable, peaceful chest rhythm standard.",
-  "PT-006": "Patient talking to staff. High activity score on upper quadrants.",
-  "PT-007": "Patient sleeping peacefully under medical blanket.",
-  "PT-008": "Patient grimacing occasionally. Hands pressed to left abdominal quadrant."
-};
-
-const MOCK_THERMAL_OBSERVATIONS: Record<string, string> = {
-  "PT-001": "Normothermic peripheral core thermal scan (36.5Â°C surface). No localized neck hyperthermia.",
-  "PT-002": "Fever state: Elevated facial flush (38.2Â°C surface radiation). Forehead hot spots detected.",
-  "PT-003": "Normothermic. Sub-ocular blood flow standard. Neck lymph zone baseline temperature.",
-  "PT-004": "Sepsis-type hyperthermia: High forehead scan (39.1Â°C thermal profile) with rapid peripheral vasodilated thermal pooling.",
-  "PT-005": "Baseline standard. Minimal regional thermal anomalies around chest or cardiac zones.",
-  "PT-006": "Standard temperature gradient. Normal metabolic distribution on skin tissues.",
-  "PT-007": "Mild localized visceral thermal elevation around mid-abdominal surgery sutures (37.6Â°C surface temperature).",
-  "PT-008": "Baseline thermal grid. Standard core and extremity balance."
-};
-
 // Simulation history tracking
 interface HistEntry {
   timestamp: string;
   riskScore: number;
 }
 
-export default function CareSyncAiCommandCenter() {
-  const [patients, setPatients] = useState<Patient[]>(COMMAND_CENTER_PATIENTS);
-  const [selectedPatientId, setSelectedPatientId] = useState<string>("PT-001");
-  const [drillEmergencyState, setDrillEmergencyState] = useState<Record<string, boolean>>({
-    "PT-004": true // PT-004 starts in a sepsis flare-up drill to show immediate clinical value
-  });
-  const [noiseStatus, setNoiseStatus] = useState<Record<string, "Clean" | "Noise">>({
-    "PT-003": "Clean"
-  });
-  
-  // Real-time chart history
-  const [vitalHistory, setVitalHistory] = useState<Record<string, HistEntry[]>>({
-    "PT-001": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 1.5 + Math.random() * 0.5 })),
-    "PT-002": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 2.5 + Math.random() * 0.8 })),
-    "PT-003": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 2.0 + Math.random() * 0.3 })),
-    "PT-004": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 4.5 + i * 0.25 })),
-    "PT-005": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 2.0 + Math.random() * 0.5 })),
-    "PT-006": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 1.0 + Math.random() * 0.4 })),
-    "PT-007": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 1.8 + Math.random() * 0.4 })),
-    "PT-008": Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}m`, riskScore: 2.2 + Math.random() * 0.6 })),
-  });
+interface CommandCenterProps {
+  /** Live ward roster from the bedside monitor simulation. */
+  livePatients: Patient[];
+}
 
-  // AI Agent Activity Monitor states
-  const [agentLogs, setAgentLogs] = useState<string[]>([
-    "[Supervisor Agent] initializing multi-modal ward monitor stack...",
-    "[Vital Fusion Agent] loaded National Early Warning Score config parameters.",
-    "[Prediction Agent] initialized timeseries recurrence LSTM model weights.",
-    "[Priority Agent] active sorted patient queue online.",
-    "[Alert Agent] noise and signal disconnect validator in continuous loop.",
-    "[Diagnostic Agent] diagnostic evidence-mapping taxonomy parsed."
+const makeHistory = (score: number): HistEntry[] =>
+  Array.from({ length: 15 }, (_, i) => ({ timestamp: `T-${15 - i}`, riskScore: score }));
+
+export default function CareSyncAiCommandCenter({ livePatients }: CommandCenterProps) {
+  // Patients mirror the live ward; patients in a drill or with injected noise diverge locally.
+  const [patients, setPatients] = useState<Patient[]>(() => livePatients.map(p => ({ ...p, vitals: { ...p.vitals } })));
+  const [selectedPatientId, setSelectedPatientId] = useState<string>(livePatients[0]?.id || "");
+  const [drillEmergencyState, setDrillEmergencyState] = useState<Record<string, boolean>>({});
+  const [noiseStatus, setNoiseStatus] = useState<Record<string, "Clean" | "Noise">>({});
+
+  // Real-time chart history (fusion risk score per patient)
+  const [vitalHistory, setVitalHistory] = useState<Record<string, HistEntry[]>>({});
+
+  // Activity log of real events in this view (drills, noise injection, risk band changes, handovers).
+  const [agentLogs, setAgentLogs] = useState<string[]>(() => [
+    `[${new Date().toLocaleTimeString("en-US", { hour12: false })}] Command center opened — monitoring ${livePatients.length} beds.`
   ]);
-  
+  const logEvent = (text: string) =>
+    setAgentLogs(prev => [`[${new Date().toLocaleTimeString("en-US", { hour12: false })}] ${text}`, ...prev].slice(0, 40));
+
   const [activeHandover, setActiveHandover] = useState<{
     patientId: string;
     bullets: string[];
     timestamp: string;
     loading: boolean;
+    source?: ResultSource;
   } | null>(null);
 
-  // Auto-dripping telemetry values to show continuous real-time ICU nature
+  // Keep identity fields and (for patients not in a drill / noise test) vitals in sync with the live ward.
+  useEffect(() => {
+    setPatients(prev =>
+      livePatients.map(lp => {
+        const local = prev.find(p => p.id === lp.id);
+        const overridden = drillEmergencyState[lp.id] || noiseStatus[lp.id] === "Noise";
+        return {
+          ...lp,
+          vitals: overridden && local ? local.vitals : { ...lp.vitals },
+          trend: overridden && local ? local.trend : lp.trend,
+          isNoiseDetected: lp.isNoiseDetected || noiseStatus[lp.id] === "Noise"
+        };
+      })
+    );
+    if (!livePatients.some(p => p.id === selectedPatientId) && livePatients[0]) {
+      setSelectedPatientId(livePatients[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [livePatients]);
+
+  // Drill / noise simulation for patients under test in this view (every 4 s).
   useEffect(() => {
     const timer = setInterval(() => {
-      setPatients(prev => {
-        return prev.map(p => {
+      setPatients(prev =>
+        prev.map(p => {
           const isEmergency = drillEmergencyState[p.id];
           const hasNoise = noiseStatus[p.id] === "Noise";
-          
-          let updatedVitals = { ...p.vitals };
-          
+          if (!isEmergency && !hasNoise) return p;
+          const v = { ...p.vitals };
           if (isEmergency) {
-            // Sepsis or failure drift (Compounded variables: SpO2 drop + Respiratory increase + Temperature elevation)
-            if (p.id === "PT-004") {
-              // Sepsis simulation
-              updatedVitals.spo2 = Math.max(88, p.vitals.spo2 - (Math.random() < 0.4 ? 1 : 0));
-              updatedVitals.respiratoryRate = Math.min(32, p.vitals.respiratoryRate + (Math.random() < 0.3 ? 1 : 0));
-              updatedVitals.heartRate = Math.min(135, p.vitals.heartRate + (Math.random() < 0.4 ? 1 : 0));
-              updatedVitals.temperature = Math.min(40.2, p.vitals.temperature + (Math.random() < 0.3 ? 0.1 : 0));
-              updatedVitals.systolic = Math.max(85, p.vitals.systolic - (Math.random() < 0.3 ? 1 : 0));
-            } else if (p.id === "PT-002") {
-              // COVID Pneumonia respiratory distress
-              updatedVitals.spo2 = Math.max(84, p.vitals.spo2 - (Math.random() < 0.4 ? 1 : 0));
-              updatedVitals.respiratoryRate = Math.min(34, p.vitals.respiratoryRate + (Math.random() < 0.4 ? 1 : 0));
-              updatedVitals.heartRate = Math.min(125, p.vitals.heartRate + (Math.random() < 0.3 ? 1 : 0));
-            } else if (p.id === "PT-005") {
-              // Post-AMI cardiogenic shock
-              updatedVitals.heartRate = Math.min(145, p.vitals.heartRate + (Math.random() < 0.4 ? 2 : 0));
-              updatedVitals.systolic = Math.max(80, p.vitals.systolic - (Math.random() < 0.4 ? 2 : 0));
-              updatedVitals.respiratoryRate = Math.min(26, p.vitals.respiratoryRate + (Math.random() < 0.3 ? 1 : 0));
-            } else {
-              // Standard dramatic drift
-              updatedVitals.spo2 = Math.max(85, p.vitals.spo2 - 1);
-              updatedVitals.respiratoryRate = Math.min(30, p.vitals.respiratoryRate + 1);
-            }
-          } else {
-            // Standard small physiological fluctuation
-            if (hasNoise) {
-              // Simulate sensor noise (extreme telemetry spikes/drops that filter must identify)
-              updatedVitals.spo2 = 82; // Severe apparent hypoxia drop due to lead disconnect
-            } else {
-              updatedVitals.spo2 = Math.min(100, Math.max(93, p.vitals.spo2 + (Math.random() < 0.2 ? (Math.random() > 0.5 ? 1 : -1) : 0)));
-              updatedVitals.heartRate = Math.min(115, Math.max(60, p.vitals.heartRate + (Math.random() < 0.2 ? (Math.random() > 0.5 ? 1 : -1) : 0)));
-              updatedVitals.respiratoryRate = Math.min(24, Math.max(12, p.vitals.respiratoryRate + (Math.random() < 0.2 ? (Math.random() > 0.5 ? 1 : -1) : 0)));
-            }
+            // Generic decompensation: falling SpO2 and BP, rising HR, RR and temperature.
+            v.spo2 = Math.max(84, v.spo2 - (Math.random() < 0.5 ? 1 : 0));
+            v.respiratoryRate = Math.min(32, v.respiratoryRate + (Math.random() < 0.4 ? 1 : 0));
+            v.heartRate = Math.min(140, v.heartRate + (Math.random() < 0.5 ? 2 : 0));
+            v.temperature = Number(Math.min(39.6, v.temperature + (Math.random() < 0.3 ? 0.1 : 0)).toFixed(1));
+            v.systolic = Math.max(78, v.systolic - (Math.random() < 0.4 ? 2 : 0));
+            v.diastolic = Math.min(v.diastolic, v.systolic - 20);
           }
-
-          return {
-            ...p,
-            vitals: updatedVitals,
-            trend: isEmergency ? "deteriorating" : (p.id === "PT-006" ? "improving" : "stable")
-          };
-        });
-      });
-      
-      // Update real-time risk index history and agent logging outputs
-      setAgentLogs(prev => {
-        const agents = [
-          "Supervisor Agent", "Vital Fusion Agent", "Prediction Agent", 
-          "Priority Agent", "Alert Agent", "Diagnostic Agent"
-        ];
-        const selectedAgent = agents[Math.floor(Math.random() * agents.length)];
-        const logs = [
-          `Fusing respiratory cycle with SpO2 sensor streams for PT-00${Math.floor(Math.random()*8)+1}.`,
-          `Updating neural trend prognosis matrix.`,
-          `Verifying micro-voltage baseline filters. No lead-off found.`,
-          `Broadcasting localized ward risk heat indices.`,
-          `Evaluating clinical differential weights for active beds.`,
-          `Calculating compound decay multiplier based on respiratory interactions.`
-        ];
-        const action = logs[Math.floor(Math.random() * logs.length)];
-        const updated = [`[${selectedAgent}] ${action}`, ...prev];
-        return updated.slice(0, 15);
-      });
+          if (hasNoise && !isEmergency) {
+            // Lead-off style artifact: implausible SpO2 drop with otherwise unchanged physiology.
+            v.spo2 = 82;
+          }
+          return { ...p, vitals: v, trend: isEmergency ? "deteriorating" : p.trend };
+        })
+      );
     }, 4000);
-
     return () => clearInterval(timer);
   }, [drillEmergencyState, noiseStatus]);
 
-  // Append data coordinates to history stream
+  // Append the fusion risk score to each patient's trend every 5 s, and log band changes.
+  const patientsRef = useRef<Patient[]>(patients);
+  patientsRef.current = patients;
+  const lastBandRef = useRef<Record<string, string>>({});
   useEffect(() => {
-    const histTimer = setInterval(() => {
+    const sample = () => {
+      const stamp = new Date().toLocaleTimeString("en-US", { hour12: false });
+      const current = patientsRef.current;
       setVitalHistory(prev => {
         const copy = { ...prev };
-        patients.forEach(p => {
+        current.forEach(p => {
           const stats = calculateFusionRisk(p);
-          const entries = copy[p.id] || [];
-          const nextIndex = entries.length;
-          const updated = [...entries, {
-            timestamp: `T-${nextIndex}s`,
-            riskScore: stats.riskScore
-          }];
-          copy[p.id] = updated.slice(-15);
+          const entries = copy[p.id] || makeHistory(stats.riskScore);
+          copy[p.id] = [...entries, { timestamp: stamp, riskScore: stats.riskScore }].slice(-15);
         });
         return copy;
       });
-    }, 5000);
+      current.forEach(p => {
+        const band = calculateFusionRisk(p).severity;
+        const prevBand = lastBandRef.current[p.id];
+        if (prevBand && prevBand !== band) logEvent(`${p.name} (${p.id}) moved from ${prevBand} to ${band}.`);
+        lastBandRef.current[p.id] = band;
+      });
+    };
+    sample();
+    const histTimer = setInterval(sample, 5000);
     return () => clearInterval(histTimer);
-  }, [patients]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const activePatient = patients.find(p => p.id === selectedPatientId) || patients[0];
 
@@ -392,15 +231,10 @@ export default function CareSyncAiCommandCenter() {
     }
 
     const finalRisk = minVal(10, round(score * decayFactor, 1));
-    let severity: "P1 Critical" | "P2 High" | "P3 Moderate" | "P4 Stable" = "P4 Stable";
-    
-    if (finalRisk >= 7.0) {
-      severity = "P1 Critical";
-    } else if (finalRisk >= 5.0) {
-      severity = "P2 High";
-    } else if (finalRisk >= 3.0) {
-      severity = "P3 Moderate";
-    }
+    // Priority band follows the ward-wide risk model so every view agrees on a patient's level;
+    // the fusion score adds resolution within a band.
+    const SEVERITY_BY_RISK = { Critical: "P1 Critical", High: "P2 High", Moderate: "P3 Moderate", Low: "P4 Stable" } as const;
+    const severity: "P1 Critical" | "P2 High" | "P3 Moderate" | "P4 Stable" = SEVERITY_BY_RISK[overallRisk(p.vitals)];
 
     const confidence = finalRisk > 6.0 ? 94.6 : 98.2;
 
@@ -432,15 +266,15 @@ export default function CareSyncAiCommandCenter() {
       let alertCount = drillEmergencyState[p.id] ? 4 : 0;
       if (p.isNoiseDetected) alertCount += 1;
       
-      // Acuteness scoring helper
-      const acuityScore = stats.riskScore * 10 + alertCount * 5;
-      
-      // Calculate Predicted Time to Deterioration minutes (TTC)
+      // Acuity: ward risk band first, then fusion score, then active drill / noise flags
+      const acuityScore = RISK_RANK[overallRisk(p.vitals)] * 1000 + stats.riskScore * 10 + alertCount * 5;
+
+      // Predicted time to deterioration (minutes) for P1/P2 patients
       let predictedTtc = -1;
-      if (stats.riskScore >= 7.0) {
+      if (stats.severity === "P1 Critical") {
         predictedTtc = Math.max(8, Math.round(35 - (stats.riskScore * 3)));
-      } else if (stats.riskScore >= 4.0) {
-        predictedTtc = Math.round(120 - (stats.riskScore * 12));
+      } else if (stats.severity === "P2 High") {
+        predictedTtc = Math.max(30, Math.round(120 - (stats.riskScore * 12)));
       }
 
       return {
@@ -461,16 +295,28 @@ export default function CareSyncAiCommandCenter() {
     const isEmerg = drillEmergencyState[p.id];
     
     // Septic Shock probability model
-    let septicShockProb = isEmerg && p.id === "PT-004" ? 89 : 12;
-    if (p.vitals.temperature > 38.5 && p.vitals.heartRate > 100) septicShockProb = Math.max(septicShockProb, 65);
-    
-    // Cardiac Arrest probability
-    let cardiacArrestProb = isEmerg && p.id === "PT-005" ? 92 : 4;
-    if (p.vitals.heartRate > 130 || p.vitals.heartRate < 45) cardiacArrestProb = Math.max(cardiacArrestProb, 78);
-    
-    // Respiratory Collapse probability
-    let respCollapseProb = isEmerg && p.id === "PT-002" ? 85 : 8;
-    if (p.vitals.spo2 < 90 && p.vitals.respiratoryRate > 28) respCollapseProb = Math.max(respCollapseProb, 82);
+    const { temperature, heartRate, respiratoryRate, systolic, spo2 } = p.vitals;
+    // SIRS-style count: temperature, heart rate and respiratory rate criteria, plus hypotension.
+    const sirs = [temperature > 38 || temperature < 36, heartRate > 90, respiratoryRate > 20].filter(Boolean).length;
+    let septicShockProb = 5 + sirs * 15 + (systolic < 90 ? 25 : 0);
+    if (isEmerg) septicShockProb = Math.max(septicShockProb, 70);
+
+    // Cardiac arrest probability
+    let cardiacArrestProb = 3;
+    if (heartRate > 130 || heartRate < 45) cardiacArrestProb = 60;
+    else if (heartRate > 120 || heartRate < 50) cardiacArrestProb = 35;
+    if (systolic < 80) cardiacArrestProb += 20;
+
+    // Respiratory collapse probability
+    let respCollapseProb = 5;
+    if (spo2 < 90) respCollapseProb += 40;
+    else if (spo2 < 94) respCollapseProb += 15;
+    if (respiratoryRate > 28) respCollapseProb += 35;
+    else if (respiratoryRate > 24) respCollapseProb += 15;
+
+    septicShockProb = Math.min(95, septicShockProb);
+    cardiacArrestProb = Math.min(95, cardiacArrestProb);
+    respCollapseProb = Math.min(95, respCollapseProb);
 
     // ICU Escalation probability
     let icuEscalationProb = stats.riskScore >= 6.5 ? 94 : (stats.riskScore >= 4.0 ? 55 : 15);
@@ -494,84 +340,18 @@ export default function CareSyncAiCommandCenter() {
 
   // FEATURE 4: AUTOMATED SHIFT HANDOVER GENERATOR (LLM-Based LLM Synthesis)
   const generateShiftHandover = async () => {
+    const target = activePatient;
+    if (!target) return;
+    setActiveHandover({ patientId: target.id, bullets: [], timestamp: "", loading: true });
+    const result = await generatePatientHandover(target, Boolean(drillEmergencyState[target.id]));
     setActiveHandover({
-      patientId: activePatient.id,
-      bullets: [],
-      timestamp: "",
-      loading: true
+      patientId: target.id,
+      bullets: result.bullets,
+      timestamp: new Date(result.timestamp).toLocaleTimeString("en-US", { hour12: false }),
+      loading: false,
+      source: result.source
     });
-
-    try {
-      // Trigger actual Gemini server call
-      const response = await fetch("/api/handover/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patientId: activePatient.id,
-          name: activePatient.name,
-          age: activePatient.age,
-          vitals: activePatient.vitals,
-          admissionReason: activePatient.admissionReason,
-          drillMode: drillEmergencyState[activePatient.id] || false
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error("Local endpoint offline. Engaging offline expert model.");
-      }
-
-      const data = await response.json();
-      setActiveHandover({
-        patientId: activePatient.id,
-        bullets: data.bullets || [],
-        timestamp: data.timestamp,
-        loading: false
-      });
-    } catch (err) {
-      // Robust clinical deterministic model fallback if endpoint is unavailable or AI API is not yet configured
-      setTimeout(() => {
-        const timeNow = new Date().toLocaleTimeString("en-US", { hour12: false });
-        let handoverBullets: string[] = [];
-        const isEmerg = drillEmergencyState[activePatient.id];
-        const { spo2, heartRate, respiratoryRate, temperature } = activePatient.vitals;
-
-        if (isEmerg) {
-          if (activePatient.id === "PT-004") {
-            handoverBullets = [
-              `CRITICAL sepsis cycle ongoing: Flushed thermal profile with hyperthermia (${temperature}Â°C) accompanied by systemic tachycardia (${heartRate} BPM).`,
-              `Compound interactions triggered: Non-linear multiplier active due to respiratory distress (${respiratoryRate} breath rate) and blood pressure decompensation.`,
-              `Escalating post-operative review: Core culture labs drawn, sepsis defense package fully engaged. Keep under contiguous CCU visual frame.`
-            ];
-          } else if (activePatient.id === "PT-002") {
-            handoverBullets = [
-              `Pneumonia progression monitored: SpO2 levels dipped to critical ${spo2}% demanding rapid oxygenation escalation.`,
-              `Severe hyperventilation state active: Respiratory rate sitting at high ${respiratoryRate}/min. Patient placed under high-flow nasal cannula.`,
-              `Emergency telemetry alerts broadcast: Clinicians focused on preventing immediate ICU respiratory collapse threshold.`
-            ];
-          } else {
-            handoverBullets = [
-              `CRITICAL clinical emergency drill active: Multi-modal vital signs shifted into acute ranges.`,
-              `Severe cardiac and respiratory metrics: Immediate bedside response protocol in progress.`,
-              `SIRS sepsis criteria met: Localized temperature anomaly. Continuous camera monitoring enabled.`
-            ];
-          }
-        } else {
-          // Stable handover notes
-          handoverBullets = [
-            `Patient clinically stable over shift monitoring timeline: Hemodynamic parameters sustained perfectly within normal target margins.`,
-            `No sensor artifacts or lead disconnect alerts logged: Filter validated continuous trace clean and uninterrupted.`,
-            `Continue standard telemetry routine and support plan: Standard physical recovery parameters and discharge markers remain positive.`
-          ];
-        }
-
-        setActiveHandover({
-          patientId: activePatient.id,
-          bullets: handoverBullets,
-          timestamp: timeNow,
-          loading: false
-        });
-      }, 1000);
-    }
+    logEvent(`Handover compiled for ${target.name} (${SOURCE_LABEL[result.source]}).`);
   };
 
   // FEATURE 5: SENSOR ARTIFACT & FALSE ALARM FILTER (Machine Learning Classification representation)
@@ -603,7 +383,7 @@ export default function CareSyncAiCommandCenter() {
 
     return {
       confidence: 98.6,
-      trueEventProbability: 1.1,
+      trueEventProbability: 98.9,
       falseAlarmProbability: 1.1,
       explanation: "Stable baseline telemetry traces: High signal-to-noise ratio spanning optical, acoustic, and electrical channels.",
       isClean: true,
@@ -615,102 +395,76 @@ export default function CareSyncAiCommandCenter() {
 
   // FEATURE 6: DIAGNOSTIC HYPOTHESES COPILOT
   const getDiagnosticHypotheses = (p: Patient) => {
-    const isEmerg = drillEmergencyState[p.id];
-    
-    if (isEmerg) {
-      if (p.id === "PT-004") {
-        return [
-          {
-            rank: 1,
-            condition: "Sepsis Shock secondary to Urinary Tract Infection",
-            prob: 84,
-            evidence: `Core hyperthermia (${p.vitals.temperature}Â°C) + Tachycardia (${p.vitals.heartRate} BPM) + Tachypnea (${p.vitals.respiratoryRate}/min) + Hypotension (${p.vitals.systolic} systolic).`,
-            reasoning: "Meets positive systemic inflammatory response syndrome (SIRS) thresholds with confirmed clinical decompensation. Sepsis bundle active."
-          },
-          {
-            rank: 2,
-            condition: "Acute Pulmonary Embolism (PE)",
-            prob: 38,
-            evidence: `Hypoxemia (${p.vitals.spo2}%) + Sudden respiratory effort elevation.`,
-            reasoning: "Cannot fully exclude sub-segmental occlusion. Secondary probability pending chest scan mapping."
-          },
-          {
-            rank: 3,
-            condition: "Decompensated Cardiogenic Shock",
-            prob: 25,
-            evidence: `Low blood pressure (${p.vitals.systolic}) with low cardiac perfusion indicators.`,
-            reasoning: "Alternative hypothesis secondary to severe bacterial toxic myocarditis."
-          }
-        ];
-      }
+    const { spo2, heartRate, respiratoryRate, temperature, systolic, diastolic } = p.vitals;
+    const out: { rank: number; condition: string; prob: number; evidence: string; reasoning: string }[] = [];
+    const sirs = [temperature > 38 || temperature < 36, heartRate > 90, respiratoryRate > 20];
+    const sirsCount = sirs.filter(Boolean).length;
 
-      if (p.id === "PT-002") {
-        return [
-          {
-            rank: 1,
-            condition: "Acute Respiratory Distress Syndrome (ARDS)",
-            prob: 78,
-            evidence: `Compounded SpO2-Respiratory Interaction: oxygen desaturation down to ${p.vitals.spo2}% accompanying severe verbal-rate tachypnea (${p.vitals.respiratoryRate} bpm).`,
-            reasoning: "High correlation of multi-modal streams matches classical radiological consolidation phase. Urgent ventilatory audit."
-          },
-          {
-            rank: 2,
-            condition: "Severe Viral Myocarditis secondary to Pneumonitis",
-            prob: 45,
-            evidence: `Heart rate increased to ${p.vitals.heartRate} bpm under continuous respiratory duress.`,
-            reasoning: "Secondary cardiac tissue strain markers elevated. Serial ECG requested."
-          }
-        ];
-      }
-
-      return [
-        {
-          rank: 1,
-          condition: "Hypercapnic Respiratory Failure",
-          prob: 81,
-          evidence: "Critical physiological parameters. Interactive respiratory load exceeding aerobic compensation.",
-          reasoning: "Severe air-trapping or asthma constriction suspected."
-        }
-      ];
+    if (sirsCount >= 2) {
+      out.push({
+        rank: 0,
+        condition: systolic < 90 ? "Septic shock (screen positive)" : "Sepsis / SIRS (screen positive)",
+        prob: Math.min(90, 35 + sirsCount * 12 + (systolic < 90 ? 20 : 0)),
+        evidence: `Temp ${temperature.toFixed(1)}°C, HR ${heartRate} bpm, RR ${respiratoryRate}/min${systolic < 90 ? `, SBP ${systolic} mmHg` : ""} — ${sirsCount} of 3 SIRS criteria.`,
+        reasoning: "Meets SIRS criteria; confirm with lactate, cultures and a source review before treating as sepsis."
+      });
     }
-
-    // Default stable diagnostic copilot outputs
-    return [
-      {
-        rank: 1,
-        condition: "No Active Decompensating Syndromes",
-        prob: 98,
-        evidence: `All vital, camera, thermal grids completely balanced. SpO2 is standard ${p.vitals.spo2}%, RR is stable ${p.vitals.respiratoryRate}/m.`,
-        reasoning: "Patient exhibits natural sleeping cycle without cardiac anomalies or local hyperthermia points."
-      }
-    ];
+    if (spo2 < 92 && respiratoryRate > 22) {
+      out.push({
+        rank: 0,
+        condition: "Acute hypoxaemic respiratory failure",
+        prob: Math.min(90, 40 + (92 - spo2) * 5 + (respiratoryRate - 22) * 2),
+        evidence: `SpO2 ${spo2}% with RR ${respiratoryRate}/min.`,
+        reasoning: "Low saturation with tachypnoea suggests failing gas exchange; check ABG and chest imaging."
+      });
+    }
+    if (systolic < 90 && heartRate > 100) {
+      out.push({
+        rank: 0,
+        condition: "Circulatory shock (cause to be determined)",
+        prob: Math.min(85, 40 + (90 - systolic) + (heartRate - 100) / 2),
+        evidence: `BP ${systolic}/${diastolic} mmHg with HR ${heartRate} bpm.`,
+        reasoning: "Hypotension with compensatory tachycardia; differentiate cardiogenic, septic and hypovolaemic causes."
+      });
+    }
+    if (heartRate > 120 && out.length === 0) {
+      out.push({
+        rank: 0,
+        condition: "Tachyarrhythmia",
+        prob: 50,
+        evidence: `HR ${heartRate} bpm.`,
+        reasoning: "Obtain a 12-lead ECG to identify the rhythm."
+      });
+    }
+    if (out.length === 0) {
+      out.push({
+        rank: 0,
+        condition: "No acute decompensation pattern detected",
+        prob: 90,
+        evidence: `SpO2 ${spo2}%, HR ${heartRate} bpm, RR ${respiratoryRate}/min, BP ${systolic}/${diastolic} mmHg, Temp ${temperature.toFixed(1)}°C.`,
+        reasoning: `No combination of vitals matches a deterioration pattern. Continue monitoring for: ${p.admissionReason.split(".")[0].toLowerCase()}.`
+      });
+    }
+    return out
+      .sort((a, b) => b.prob - a.prob)
+      .map((h, i) => ({ ...h, rank: i + 1, prob: Math.round(h.prob) }));
   };
 
   const hypotheses = getDiagnosticHypotheses(activePatient);
 
   // Trigger continuous telemetry simulator triggers
   const forcePatientDrift = (id: string) => {
-    setDrillEmergencyState(prev => {
-      const updated = { ...prev, [id]: !prev[id] };
-      // Log supervisor feedback
-      setAgentLogs(l => [
-        `[Supervisor Agent] CLINICAL SHIFT DRILL ACTION: ${updated[id] ? "Initiating Acute Sepsis/ARDS Deterioration Sequence" : "Restoring Stabilized Hemostasis"} on PT-00${id.slice(-1)}.`,
-        ...l
-      ]);
-      return updated;
-    });
+    const name = patients.find(p => p.id === id)?.name || id;
+    const enabling = !drillEmergencyState[id];
+    setDrillEmergencyState(prev => ({ ...prev, [id]: enabling }));
+    logEvent(enabling ? `Deterioration drill started for ${name} (${id}).` : `Deterioration drill stopped for ${name} (${id}); vitals follow the live monitor again.`);
   };
 
   const forceNoiseDrift = (id: string) => {
-    setNoiseStatus(prev => {
-      const current = prev[id] || "Clean";
-      const next = current === "Clean" ? "Noise" : "Clean";
-      setAgentLogs(l => [
-        `[Agent Classifier] ARTIFACT TRIGGERED: ${next === "Noise" ? "Simulating high-frequency lead movement error" : "Restoring high-fidelity sensor trace"} on patient oximeter light grid.`,
-        ...l
-      ]);
-      return { ...prev, [id]: next };
-    });
+    const name = patients.find(p => p.id === id)?.name || id;
+    const enabling = (noiseStatus[id] || "Clean") === "Clean";
+    setNoiseStatus(prev => ({ ...prev, [id]: enabling ? "Noise" : "Clean" }));
+    logEvent(enabling ? `Sensor artifact injected on ${name} (${id}) oximeter.` : `Sensor artifact cleared on ${name} (${id}).`);
   };
 
   return (
@@ -738,19 +492,19 @@ export default function CareSyncAiCommandCenter() {
           <div className="bg-[#07112a] border border-[#1e4e8a]/40 px-3 py-1.5 rounded-lg flex items-center gap-2">
             <span className="text-slate-400">P1 CRITICAL:</span>
             <span className="font-bold text-red-500 animate-pulse">
-              {sortedPatients.filter(p => p.riskScore >= 7.0).length} Patients
+              {sortedPatients.filter(p => p.severity === "P1 Critical").length} Patients
             </span>
           </div>
           <div className="bg-[#07112a] border border-[#1e4e8a]/40 px-3 py-1.5 rounded-lg flex items-center gap-2">
             <span className="text-slate-400">P2 HIGH:</span>
             <span className="font-bold text-amber-500">
-              {sortedPatients.filter(p => p.riskScore >= 5.0 && p.riskScore < 7.0).length} Patients
+              {sortedPatients.filter(p => p.severity === "P2 High").length} Patients
             </span>
           </div>
           <div className="bg-[#07112a] border border-[#1e4e8a]/40 px-3 py-1.5 rounded-lg flex items-center gap-2">
-            <span className="text-slate-400">SYSTEM THREAT:</span>
-            <span className="text-emerald-400 font-bold flex items-center gap-1">
-              <span className="w-1.5 h-1.5 bg-emerald-450 rounded-full animate-ping"></span> SECURE
+            <span className="text-slate-400">ACTIVE DRILLS:</span>
+            <span className={`font-bold ${Object.values(drillEmergencyState).some(Boolean) ? "text-amber-400" : "text-emerald-400"}`}>
+              {Object.values(drillEmergencyState).filter(Boolean).length}
             </span>
           </div>
         </div>
@@ -766,7 +520,7 @@ export default function CareSyncAiCommandCenter() {
             <div className="flex items-center justify-between border-b border-[#0F2D52] pb-2 mb-3">
               <h2 className="text-xs uppercase font-extrabold text-[#4DA3FF] tracking-widest flex items-center gap-2">
                 <Cpu className="h-3.5 w-3.5" />
-                Feature 2: Priority List
+                Priority List
               </h2>
               <span className="text-[9px] font-mono text-slate-400 bg-[#0F2D52]/30 px-2 py-0.5 rounded border border-[#1b4e87]/20 uppercase">
                 Acuitize-Ranked
@@ -781,7 +535,7 @@ export default function CareSyncAiCommandCenter() {
                 let rankBadgeColor = "bg-slate-800 text-slate-400";
                 if (p.severity === "P1 Critical") rankBadgeColor = "bg-red-950/80 text-red-400 border border-red-800/60";
                 else if (p.severity === "P2 High") rankBadgeColor = "bg-amber-950/80 text-amber-400 border border-amber-800/60";
-                else if (p.severity === "P3 Moderate") rankBadgeColor = "bg-yellow-950/80 text-yellow-300 border border-yellow-850/40";
+                else if (p.severity === "P3 Moderate") rankBadgeColor = "bg-yellow-950/80 text-yellow-300 border border-yellow-800/40";
 
                 return (
                   <div
@@ -804,8 +558,8 @@ export default function CareSyncAiCommandCenter() {
                             <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-ping"></span>
                           )}
                         </div>
-                        <div className="text-[9px] text-slate-450 font-mono">
-                          Bed {p.ward}-{p.id.slice(-2)} â€¢ {p.age} y/o
+                        <div className="text-[9px] text-slate-400 font-mono">
+                          Bed {p.ward}-{p.id.slice(-2)} • {p.age} y/o
                         </div>
                       </div>
                     </div>
@@ -889,7 +643,7 @@ export default function CareSyncAiCommandCenter() {
               <div>
                 <h2 className="text-xs uppercase font-extrabold text-[#4DA3FF] tracking-widest flex items-center gap-2">
                   <TrendingUp className="h-4 w-4" />
-                  Feature 3 &amp; 1: Fusion Risk Trend &amp; Predictor
+                  Fusion Risk Trend &amp; Predictor
                 </h2>
                 <div className="text-[10px] text-slate-400 mt-0.5">
                   Assessing patient <span className="font-bold text-white uppercase">{activePatient.name}</span>
@@ -923,75 +677,49 @@ export default function CareSyncAiCommandCenter() {
               {/* Graphical Canvas Area */}
               <div className="w-full h-[110px] mt-6 relative">
                 {/* SVG Polyline with dynamic coordinates */}
-                <svg className="w-full h-full overflow-visible" preserveAspectRatio="none">
-                  <defs>
-                    <linearGradient id="grid-grad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#4DA3FF" stopOpacity="0.15" />
-                      <stop offset="100%" stopColor="#4DA3FF" stopOpacity="0" />
-                    </linearGradient>
-                    <linearGradient id="forecast-grad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#ef4444" stopOpacity="0.1" />
-                      <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
-                    </linearGradient>
-                  </defs>
-                  
-                  {/* Horizontal Threshold Guideline bands */}
-                  <line x1="0" y1="20" x2="100%" y2="20" stroke="#ef4444" strokeWidth="0.5" strokeDasharray="4 4" opacity="0.4" />
-                  <text x="5" y="16" className="text-[7px] fill-red-400 font-mono">P1 CRITICAL EXCURSION BOUNDS</text>
-                  
-                  <line x1="0" y1="55" x2="100%" y2="55" stroke="#f59e0b" strokeWidth="0.5" strokeDasharray="3 3" opacity="0.3" />
-                  
-                  {/* Past Trace Line */}
-                  <polyline
-                    fill="url(#grid-grad)"
-                    stroke="#4DA3FF"
-                    strokeWidth="2.0"
-                    points={
-                      (vitalHistory[activePatient.id] || []).map((h, i) => {
-                        const pctW = (i / 14) * 55; // fits inside left 60%
-                        const scoreHeight = 110 - (h.riskScore * 10);
-                        return `${pctW}%,${scoreHeight}`;
-                      }).join(" ")
-                    }
-                  />
-
-                  {/* Future Forecast Zone Projection (Feature 3 Forecast Horizon) */}
-                  <polygon
-                    fill="url(#forecast-grad)"
-                    points={`60%,110 ${
-                      Array.from({ length: 8 }, (_, i) => {
-                        const pctW = 60 + i * 5;
-                        const isEmerg = drillEmergencyState[activePatient.id];
-                        // forecasted line starts from current end and ascends if emergency is active
-                        const currentLast = (vitalHistory[activePatient.id] || []).slice(-1)[0]?.riskScore || 2.0;
-                        const forecastVal = isEmerg 
-                          ? Math.min(10.0, currentLast + i * 0.45) 
-                          : Math.max(1.0, currentLast + Math.sin(i) * 0.3);
-                        const scoreHeight = 110 - (forecastVal * 10);
-                        return `${pctW}%,${scoreHeight}`;
-                      }).join(" ")
-                    } 100%,110`}
-                  />
-                  
-                  <polyline
-                    stroke="#ef4444"
-                    strokeWidth="1.5"
-                    strokeDasharray="3 2"
-                    points={
-                      Array.from({ length: 8 }, (_, i) => {
-                        const pctW = 60 + i * 5;
-                        const isEmerg = drillEmergencyState[activePatient.id];
-                        const currentLast = (vitalHistory[activePatient.id] || []).slice(-1)[0]?.riskScore || 2.0;
-                        const forecastVal = isEmerg 
-                          ? Math.min(10.0, currentLast + i * 0.45) 
-                          : Math.max(1.0, currentLast + Math.sin(i) * 0.3);
-                        return `${pctW}%,${110 - (forecastVal * 10)}`;
-                      }).join(" ")
-                    }
-                  />
-
-                  <text x="62%" y="30" className="text-[7px] fill-red-400 font-bold tracking-wider font-mono">15-30m FORECAST ZONE</text>
-                </svg>
+                {(() => {
+                  // Chart in a 100 x 110 coordinate space (score 0-10 maps to y 110-10).
+                  const hist = vitalHistory[activePatient.id] || [];
+                  const y = (score: number) => 110 - Math.max(0, Math.min(10, score)) * 10;
+                  const last = hist.length ? hist[hist.length - 1].riskScore : calculateFusionRisk(activePatient).riskScore;
+                  const isEmerg = drillEmergencyState[activePatient.id];
+                  const past = hist.map((h, i) => `${(i / 14) * 55},${y(h.riskScore)}`).join(" ");
+                  const forecast = Array.from({ length: 8 }, (_, i) => {
+                    // Simple projection: rising during a drill, otherwise flat at the current score.
+                    const v = isEmerg ? last + i * 0.45 : last;
+                    return `${60 + i * 5},${y(v)}`;
+                  });
+                  return (
+                    <>
+                      <svg
+                        className="w-full h-full overflow-visible"
+                        viewBox="0 0 100 110"
+                        preserveAspectRatio="none"
+                        role="img"
+                        aria-label={`Fusion risk trend for ${activePatient.name}; current score ${last} of 10`}
+                      >
+                        <defs>
+                          <linearGradient id="forecast-grad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#ef4444" stopOpacity="0.15" />
+                            <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+                          </linearGradient>
+                        </defs>
+                        <line x1="0" y1="40" x2="100" y2="40" stroke="#ef4444" strokeWidth="1" strokeDasharray="4 4" opacity="0.5" vectorEffect="non-scaling-stroke" />
+                        <line x1="0" y1="60" x2="100" y2="60" stroke="#f59e0b" strokeWidth="1" strokeDasharray="3 3" opacity="0.4" vectorEffect="non-scaling-stroke" />
+                        {hist.length > 1 && (
+                          <polyline fill="none" stroke="#4DA3FF" strokeWidth="2" points={past} vectorEffect="non-scaling-stroke" />
+                        )}
+                        <polygon fill="url(#forecast-grad)" points={`60,110 ${forecast.join(" ")} 95,110`} />
+                        <polyline fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="3 2" points={forecast.join(" ")} vectorEffect="non-scaling-stroke" />
+                      </svg>
+                      <span className="absolute left-1 text-[7px] text-red-400 font-mono" style={{ top: "28%" }}>Fusion score 7.0</span>
+                      <span className="absolute left-1 text-[7px] text-amber-400 font-mono" style={{ top: "46%" }}>Fusion score 5.0</span>
+                      <span className="absolute text-[7px] text-red-400 font-bold tracking-wider font-mono" style={{ left: "62%", top: "2%" }}>
+                        {isEmerg ? "PROJECTED (DRILL)" : "PROJECTED (FLAT)"}
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1021,7 +749,7 @@ export default function CareSyncAiCommandCenter() {
             <div className="flex items-center justify-between border-b border-[#0F2D52] pb-2 mb-3">
               <h2 className="text-xs uppercase font-extrabold text-[#4DA3FF] tracking-widest flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 text-amber-500" />
-                Feature 5: Noise &amp; False Alarm Filter
+                Noise &amp; False Alarm Filter
               </h2>
               <button
                 onClick={() => forceNoiseDrift(activePatient.id)}
@@ -1078,7 +806,7 @@ export default function CareSyncAiCommandCenter() {
             <div className="flex items-center justify-between border-b border-[#0F2D52] pb-2 mb-3">
               <h2 className="text-xs uppercase font-extrabold text-[#4DA3FF] tracking-widest flex items-center gap-1.5">
                 <Brain className="h-4 w-4 text-emerald-400" />
-                Feature 6: Differential Copilot
+                Differential Copilot
               </h2>
               <span className="text-[8px] font-mono text-slate-400">LLM Reasoning</span>
             </div>
@@ -1090,7 +818,7 @@ export default function CareSyncAiCommandCenter() {
                     <span className="font-extrabold text-slate-200">
                       {h.rank}. {h.condition}
                     </span>
-                    <span className="text-slate-350 font-mono font-bold shrink-0 bg-[#0F2D52]/50 px-1 py-0.5 rounded border border-[#4DA3FF]/20">
+                    <span className="text-slate-300 font-mono font-bold shrink-0 bg-[#0F2D52]/50 px-1 py-0.5 rounded border border-[#4DA3FF]/20">
                       {h.prob}% Match
                     </span>
                   </div>
@@ -1113,12 +841,12 @@ export default function CareSyncAiCommandCenter() {
             </div>
           </div>
 
-          {/* Automated Shift Handover Panel (Gemini Call-Out Integration) */}
+          {/* Automated Shift Handover Panel (server rules engine, optional AI model) */}
           <div className="bg-[#07112a]/45 backdrop-blur-md rounded-xl border border-[#0F2D52] p-4 shadow-lg flex flex-col">
             <div className="flex items-center justify-between border-b border-[#0F2D52] pb-2 mb-3">
               <h2 className="text-xs uppercase font-extrabold text-[#4DA3FF] tracking-widest flex items-center gap-1.5">
                 <Sparkles className="h-4 w-4 text-purple-400" />
-                Feature 4: Shifts LLM Handover
+                Shift Handover
               </h2>
             </div>
 
@@ -1128,7 +856,7 @@ export default function CareSyncAiCommandCenter() {
               className="w-full bg-[#0F2D52] border border-[#4DA3FF]/40 text-xs text-white hover:bg-[#1E4D8C] hover:border-[#4DA3FF] p-2 rounded-lg font-black uppercase transition duration-200 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <FileSpreadsheet className="h-4 w-4" />
-              {activeHandover?.loading ? "Generating through AI API..." : "Compile Gemini Nurse Handover"}
+              {activeHandover?.loading ? "Generating handover…" : `Compile handover for ${activePatient?.name || "patient"}`}
             </button>
 
             {/* Transition Bullet Layout */}
@@ -1156,15 +884,15 @@ export default function CareSyncAiCommandCenter() {
                       </ul>
                     </div>
                     <div className="text-[7.5px] text-slate-500 font-mono text-right mt-1.5">
-                      Source: Electronic Vital Ledger and Bedside Cam logs
+                      Source: {activeHandover.source ? SOURCE_LABEL[activeHandover.source] : "—"}
                     </div>
                   </>
                 )
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-center gap-1.5 text-slate-500">
                   <UserCheck className="h-7 w-7 text-slate-600 mb-1" />
-                  <span className="font-bold">No Handover Compilations Compiled</span>
-                  <span className="text-[9px]">Click the compile tab deck above to synthesize continuous oximeter cycles through the Gemini clinical model.</span>
+                  <span className="font-bold">No handover generated yet</span>
+                  <span className="text-[9px]">Generate three handover bullets for the selected patient from their live vitals.</span>
                 </div>
               )}
             </div>
@@ -1211,7 +939,7 @@ export default function CareSyncAiCommandCenter() {
           </div>
           <div className="p-2 rounded bg-slate-950/80 border border-slate-800">
             <div className="font-bold text-slate-300">Handover</div>
-            <div className="text-[8px] text-slate-500 mt-0.5">Gemini Gen</div>
+            <div className="text-[8px] text-slate-500 mt-0.5">Rules / AI</div>
           </div>
           <div className="p-2 rounded bg-slate-950/80 border border-slate-800">
             <div className="font-bold text-slate-300">Diagnostic</div>
