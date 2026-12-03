@@ -94,13 +94,25 @@ class ShiftReportSave(BaseModel):
     bullets: List[str]
     timestamp: Optional[str] = None
 
-class HandoverRequest(BaseModel):
-    patientId: str
+class HandoverPatient(BaseModel):
+    id: str
     name: str
     age: int
+    ward: str = "General"
+    admissionReason: str = ""
+    trend: str = "stable"
     vitals: dict
-    admissionReason: str
+
+class HandoverRequest(BaseModel):
+    # Current frontend shape: { patient: {...}, drillMode }
+    patient: Optional[HandoverPatient] = None
     drillMode: bool = False
+    # Legacy flat shape (still accepted)
+    patientId: Optional[str] = None
+    name: Optional[str] = None
+    age: Optional[int] = None
+    vitals: Optional[dict] = None
+    admissionReason: Optional[str] = None
 
 # Stateful Clinical filters
 noise_filter = NoiseCleanFilter()
@@ -273,11 +285,20 @@ def generate_handover_bullet_points(payload: HandoverRequest, db: Session = Depe
     Generates Shift Handover report bullets using either direct AI API synthesis
     or our fallback expert system, saving the report automatically in PostgreSQL.
     """
-    patient_id = payload.patientId
-    name = payload.name
-    age = payload.age
-    vitals = payload.vitals
-    admission_reason = payload.admissionReason
+    if payload.patient is not None:
+        patient_id = payload.patient.id
+        name = payload.patient.name
+        age = payload.patient.age
+        vitals = payload.patient.vitals
+        admission_reason = payload.patient.admissionReason
+    elif payload.patientId and payload.name and payload.vitals is not None:
+        patient_id = payload.patientId
+        name = payload.name
+        age = payload.age or 0
+        vitals = payload.vitals
+        admission_reason = payload.admissionReason or ""
+    else:
+        raise HTTPException(status_code=400, detail="Body must include a patient object.")
     drill_mode = payload.drillMode
 
     # 1. Try to synthesize using Gemini if API key is present
@@ -306,7 +327,8 @@ def generate_handover_bullet_points(payload: HandoverRequest, db: Session = Depe
 
     return {
         "bullets": bullets,
-        "timestamp": time_now_str
+        "source": "rules",
+        "timestamp": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
     }
 
 

@@ -17,15 +17,10 @@ import {
   Network 
 } from "lucide-react";
 
-interface TriageResult {
-  predicted_conditions: string[];
-  risk_level: string; // CRITICAL, URGENT, GUARDED, STABLE
-  risk_color: string; // red, orange, yellow, green
-  first_aid: string;
-  recommended_specialist: string;
-  confidence_score: number;
-  source: "FastAPI Backend Service" | "Clinical Engine Edge Sandbox";
-}
+import { analyzeTriage, ApiValidationError, SOURCE_LABEL, type ResultSource } from "../lib/api";
+import type { TriageResult as SharedTriageResult } from "../shared/clinical";
+
+type TriageResult = SharedTriageResult & { source: ResultSource };
 
 // Preset symptoms tailored to the knowledge base plus some common ones
 const PRESET_SYMPTOMS = [
@@ -100,109 +95,15 @@ export function SymptomTriage() {
     setErrorMessage(null);
   };
 
-  // Local calculation engine mimicking the backend TriageEngine precisely!
-  const calculateLocalTriage = (): TriageResult => {
-    const normalized_user_symptoms = selectedSymptoms.map(s => s.toLowerCase().trim());
-
-    const CLINICAL_KNOWLEDGE_BASE = [
-      {
-        "conditions": ["Acute Myocardial Infarction (Heart Attack)", "Angina"],
-        "symptoms": ["chest pain", "left arm pain", "shortness of breath", "sweating", "nausea"],
-        "risk_level": "CRITICAL",
-        "risk_color": "red",
-        "first_aid": "Sit down and remain calm. Chew a full-strength Aspirin (325mg) if not allergic. Call emergency services (108/911) immediately. Do not attempt to drive to the hospital.",
-        "specialist": "Cardiologist (Heart Specialist)"
-      },
-      {
-        "conditions": ["Acute Asthma Exacerbation", "Pulmonary Embolism"],
-        "symptoms": ["shortness of breath", "wheezing", "chest tightness", "coughing"],
-        "risk_level": "URGENT",
-        "risk_color": "orange",
-        "first_aid": "Sit upright immediately. Use a rescue inhaler (2-4 puffs of Salbutamol/Albuterol). Loosen tight clothing around the neck. If breathing does not improve within 5 minutes, seek immediate emergency care.",
-        "specialist": "Pulmonologist (Lung Specialist)"
-      },
-      {
-        "conditions": ["Acute Ischemic Stroke"],
-        "symptoms": ["facial drooping", "arm weakness", "slurred speech", "sudden headache", "confusion"],
-        "risk_level": "CRITICAL",
-        "risk_color": "red",
-        "first_aid": "Note the exact time symptoms started. Lie the person down on their side with their head slightly elevated. Do NOT give them food, drink, or aspirin. Call emergency services instantly.",
-        "specialist": "Neurologist (Brain & Nerve Specialist)"
-      },
-      {
-        "conditions": ["Gastroenteritis", "Food Poisoning"],
-        "symptoms": ["vomiting", "diarrhea", "stomach cramps", "fever", "nausea"],
-        "risk_level": "GUARDED",
-        "risk_color": "yellow",
-        "first_aid": "Stay hydrated by sipping small amounts of Oral Rehydration Salts (ORS) or water mixed with electrolytes. Avoid solid foods for a few hours. Rest.",
-        "specialist": "Gastroenterologist (Digestive System Specialist)"
-      },
-      {
-        "conditions": ["Migraine Headache"],
-        "symptoms": ["headache", "sensitivity to light", "nausea", "blurred vision"],
-        "risk_level": "GUARDED",
-        "risk_color": "yellow",
-        "first_aid": "Rest in a dark, quiet, cool room. Apply a cold compress or ice pack wrapped in a cloth to your forehead or the back of your neck. Sip water.",
-        "specialist": "Neurologist"
-      }
-    ];
-
-    const DEFAULT_FALLBACK = {
-      "conditions": ["Unspecified Viral/Systemic Illness"],
-      "risk_level": "STABLE",
-      "risk_color": "green",
-      "first_aid": "Monitor your temperature and rest. Maintain high fluid intake. Rest your body and avoid strenuous physical exertion.",
-      "specialist": "General Physician / Family Medicine Practitioner"
-    };
-
-    let bestMatch: any = null;
-    let maxOverlapCount = 0;
-
-    for (const profile of CLINICAL_KNOWLEDGE_BASE) {
-      const overlap = normalized_user_symptoms.filter(s => profile.symptoms.includes(s));
-      if (overlap.length > maxOverlapCount) {
-        maxOverlapCount = overlap.length;
-        bestMatch = profile;
-      }
-    }
-
-    if (bestMatch && maxOverlapCount > 0) {
-      let confidence = (maxOverlapCount / normalized_user_symptoms.length) * 100;
-      const hasExistingConditions = [hypertension, diabetes, asthmaOrCopd, heartDisease, smoker].some(Boolean);
-      if (hasExistingConditions) {
-        confidence = Math.min(confidence + 5.0, 100);
-      }
-      return {
-        predicted_conditions: bestMatch.conditions,
-        risk_level: bestMatch.risk_level,
-        risk_color: bestMatch.risk_color,
-        first_aid: bestMatch.first_aid,
-        recommended_specialist: bestMatch.specialist,
-        confidence_score: Math.round(Math.min(confidence, 98.5) * 100) / 100,
-        source: "Clinical Engine Edge Sandbox"
-      };
-    }
-
-    return {
-      predicted_conditions: DEFAULT_FALLBACK.conditions,
-      risk_level: DEFAULT_FALLBACK.risk_level,
-      risk_color: DEFAULT_FALLBACK.risk_color,
-      first_aid: DEFAULT_FALLBACK.first_aid,
-      recommended_specialist: DEFAULT_FALLBACK.specialist,
-      confidence_score: 45.0,
-      source: "Clinical Engine Edge Sandbox"
-    };
-  };
-
   const handleRunAnalysis = async () => {
     if (selectedSymptoms.length === 0) {
-      setErrorMessage("Please input at least one active patient symptom to run triage calculations.");
+      setErrorMessage("Please select or type at least one symptom before running triage.");
+      setTriageResult(null);
       return;
     }
     setErrorMessage(null);
     setIsLoading(true);
 
-    // Build lists of existing illnesses
     const conditions: string[] = [];
     if (hypertension) conditions.push("Hypertension");
     if (diabetes) conditions.push("Diabetes");
@@ -210,47 +111,12 @@ export function SymptomTriage() {
     if (heartDisease) conditions.push("Heart Disease");
     if (smoker) conditions.push("Smoker");
 
-    const payload = {
-      symptoms: selectedSymptoms,
-      age,
-      existing_conditions: conditions
-    };
-
     try {
-      // Fetch endpoints configured relative or absolute local backend
-      const serviceEndpoints = ["/api/triage/analyze", "http://localhost:8000/api/triage/analyze"];
-      let responseData: any = null;
-      let success = false;
-
-      for (const endpoint of serviceEndpoints) {
-        try {
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
-          });
-          if (res.ok) {
-            responseData = await res.json();
-            success = true;
-            break;
-          }
-        } catch (innerErr) {
-          // ignore error to try fallback
-        }
-      }
-
-      if (success && responseData) {
-        setTriageResult({
-          ...responseData,
-          source: "FastAPI Backend Service"
-        });
-      } else {
-        const localVal = calculateLocalTriage();
-        setTriageResult(localVal);
-      }
-    } catch (err: any) {
-      const localVal = calculateLocalTriage();
-      setTriageResult(localVal);
+      const result = await analyzeTriage({ symptoms: selectedSymptoms, age, existing_conditions: conditions });
+      setTriageResult(result);
+    } catch (err) {
+      setTriageResult(null);
+      setErrorMessage(err instanceof ApiValidationError ? err.message : "Triage could not be completed. Please try again.");
     } finally {
       setIsLoading(false);
     }
@@ -271,7 +137,7 @@ export function SymptomTriage() {
     }
     if (cleanColor === "orange") {
       return {
-        bg: "bg-orange-950/40 border-orange-850/60",
+        bg: "bg-orange-950/40 border-orange-800/60",
         text: "text-orange-400",
         badge: "bg-orange-500 text-slate-900",
         accent: "border-orange-500",
@@ -383,6 +249,8 @@ export function SymptomTriage() {
                   <button 
                     type="button" 
                     onClick={() => handleRemoveSymptom(sym)}
+                    aria-label={`Remove ${sym}`}
+                    title={`Remove ${sym}`}
                     className="text-neutral-500 hover:text-white transition p-0.5 rounded cursor-pointer bg-transparent border-none outline-none"
                   >
                     <X className="h-3 w-3" />
@@ -433,7 +301,7 @@ export function SymptomTriage() {
                   onChange={(e) => setSmoker(e.target.checked)}
                   className="sr-only peer" 
                 />
-                <div className="w-11 h-6 bg-neutral-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-neutral-400 after:border-neutral-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-650 peer-checked:after:bg-white" />
+                <div className="w-11 h-6 bg-neutral-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[2px] after:bg-neutral-400 after:border-neutral-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-700 peer-checked:after:bg-white" />
               </label>
             </div>
 
@@ -518,7 +386,7 @@ export function SymptomTriage() {
             className={`px-6 py-3 rounded-xl text-xs font-mono font-bold uppercase tracking-widest transition flex items-center gap-2 select-none cursor-pointer ${
               isLoading 
                 ? "bg-neutral-800 text-neutral-500 cursor-not-allowed" 
-                : "bg-red-650 hover:bg-red-600 text-white shadow-lg shadow-red-700/20 border-none"
+                : "bg-red-700 hover:bg-red-600 text-white shadow-lg shadow-red-700/20 border-none"
             }`}
           >
             {isLoading ? (
@@ -587,6 +455,17 @@ export function SymptomTriage() {
                     </span>
                   </div>
 
+                  {triageResult.risk_modifiers.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[9px] font-mono uppercase text-neutral-400">
+                      <span>Risk modifiers:</span>
+                      {triageResult.risk_modifiers.map(m => (
+                        <span key={m} className="px-1.5 py-0.5 rounded bg-neutral-900/70 border border-neutral-700 text-neutral-300">
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                 </div>
               );
             })()}
@@ -624,8 +503,15 @@ export function SymptomTriage() {
                             />
                           </div>
                           
-                          <div className="flex justify-between text-[8px] text-neutral-500 font-mono">
-                            <span>COHORT STATISTICAL CORRELATION</span>
+                          <div className="flex justify-between gap-2 text-[8px] text-neutral-500 font-mono uppercase">
+                            <span>
+                              Matched {triageResult.matched_symptoms.length} of {triageResult.profile_symptom_count} profile symptoms
+                            </span>
+                            {triageResult.matched_symptoms.length > 0 && (
+                              <span className="truncate normal-case text-neutral-400" title={triageResult.matched_symptoms.join(", ")}>
+                                {triageResult.matched_symptoms.join(", ")}
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -673,15 +559,15 @@ export function SymptomTriage() {
                 <div className="text-right flex flex-col items-end shrink-0 pl-1.5">
                   <span className="text-[8px] font-mono text-neutral-500 uppercase">Engine Node</span>
                   <span className="text-[9px] font-mono font-bold text-emerald-400 flex items-center gap-1 mt-0.5">
-                    {triageResult.source === "FastAPI Backend Service" ? (
+                    {triageResult.source === "browser" ? (
                       <>
-                        <Network className="h-3 w-3 text-emerald-400" />
-                        <span>FASTAPI REST</span>
+                        <Cpu className="h-3 w-3 text-cyan-400" />
+                        <span className="text-cyan-400">{SOURCE_LABEL[triageResult.source]}</span>
                       </>
                     ) : (
                       <>
-                        <Cpu className="h-3 w-3 text-cyan-400" />
-                        <span className="text-cyan-400">EDGE SANDBOX</span>
+                        <Network className="h-3 w-3 text-emerald-400" />
+                        <span>{SOURCE_LABEL[triageResult.source]}</span>
                       </>
                     )}
                   </span>

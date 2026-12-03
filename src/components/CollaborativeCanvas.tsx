@@ -1,3 +1,4 @@
+import type { CollabTransport } from "../lib/collab";
 import React, { useRef, useState, useEffect } from "react";
 import { Trash2, Edit2, ShieldAlert } from "lucide-react";
 
@@ -15,7 +16,7 @@ export interface Stroke {
 
 interface CollaborativeCanvasProps {
   keyId: string; // e.g. "PT-001_bedside"
-  ws: WebSocket | null;
+  ws: CollabTransport | null;
   remoteStrokes: Stroke[];
   onLocalStrokeTrigger?: (stroke: Stroke) => void;
   onClearTrigger?: () => void;
@@ -145,6 +146,7 @@ export function CollaborativeCanvas({
       <div className="absolute top-3 left-3 flex items-center gap-2 pointer-events-auto z-30">
         <button
           onClick={() => setCanvasActive(!canvasActive)}
+          aria-pressed={canvasActive}
           className={`px-3 py-1.5 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider transition ${
             canvasActive 
               ? "bg-rose-500 text-slate-950 border border-rose-400" 
@@ -158,11 +160,19 @@ export function CollaborativeCanvas({
         {canvasActive && (
           <>
             <div className="flex bg-slate-950/85 p-1 rounded-lg border border-white/10 gap-1 items-center">
-              {["#EF4444", "#10B981", "#3B82F6", "#F59E0B"].map(color => (
+              {[
+                { color: "#EF4444", name: "Red" },
+                { color: "#10B981", name: "Green" },
+                { color: "#3B82F6", name: "Blue" },
+                { color: "#F59E0B", name: "Amber" }
+              ].map(({ color, name }) => (
                 <button
                   key={color}
                   onClick={() => setDrawColor(color)}
-                  className="w-3 H h-3 rounded-full border transition"
+                  aria-label={`${name} pen`}
+                  aria-pressed={drawColor === color}
+                  title={`${name} pen`}
+                  className="w-3 h-3 rounded-full border transition cursor-pointer"
                   style={{ 
                     backgroundColor: color, 
                     borderColor: drawColor === color ? "#FFFFFF" : "transparent",
@@ -202,7 +212,11 @@ export function CollaborativeCanvas({
         onTouchMove={handleTouchMove}
         onTouchEnd={handleEndDraw}
       >
-        <svg className="w-full h-full absolute inset-0 text-white select-none pointer-events-none">
+        <svg
+          className="w-full h-full absolute inset-0 text-white select-none pointer-events-none"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+        >
           {allStrokes.map((stroke, index) => (
             <polyline
               key={stroke.id || index}
@@ -211,7 +225,8 @@ export function CollaborativeCanvas({
               strokeWidth={stroke.width}
               strokeLinecap="round"
               strokeLinejoin="round"
-              points={stroke.points.map(p => `${p.x}%,${p.y}%`).join(" ")}
+              vectorEffect="non-scaling-stroke"
+              points={stroke.points.map(p => `${p.x},${p.y}`).join(" ")}
             />
           ))}
 
@@ -223,7 +238,8 @@ export function CollaborativeCanvas({
               strokeWidth={2.5}
               strokeLinecap="round"
               strokeLinejoin="round"
-              points={currentStroke.map(p => `${p.x}%,${p.y}%`).join(" ")}
+              vectorEffect="non-scaling-stroke"
+              points={currentStroke.map(p => `${p.x},${p.y}`).join(" ")}
             />
           )}
         </svg>

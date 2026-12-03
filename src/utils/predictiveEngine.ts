@@ -273,7 +273,7 @@ export function analyzePatientTrends(
   const finalDeterioration = clip(deteriorationRisk);
 
   // 5. Overall Risk Score
-  const overallRiskScore = Math.round(
+  let overallRiskScore = Math.round(
     (finalDeterioration * 0.45) + 
     (finalResp * 0.20) + 
     (finalCardiac * 0.20) + 
@@ -289,6 +289,10 @@ export function analyzePatientTrends(
   } else if (overallRiskScore >= 20 || news2Score >= 3) {
     severity = "Medium";
   }
+  // Keep the 0-100 index consistent with the severity band when NEWS2 alone sets the band
+  // (e.g. NEWS2 >= 7 is Critical even if the weighted sub-risks are lower).
+  const bandFloor = { Critical: 75, High: 45, Medium: 20, Low: 0 }[severity];
+  overallRiskScore = Math.max(overallRiskScore, bandFloor);
 
   // 7. Estimated Time Until Intervention
   let estimatedInterventionTime = "Stable (shift monitoring)";

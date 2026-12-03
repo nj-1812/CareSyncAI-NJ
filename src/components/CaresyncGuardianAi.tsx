@@ -380,44 +380,8 @@ export function CaresyncGuardianAi({
   const [alarmTriggerSource, setAlarmTriggerSource] = useState<string>("");
 
   // 6. INCIDENT FORENSIC FLIGHT MEMORY
-  const [incidents, setIncidents] = useState<ForensicIncident[]>([
-    {
-      id: "inc-104",
-      timestamp: "12:14:02 AM",
-      patientId: currentPatient.id,
-      patientName: currentPatient.name,
-      vitalsSnapshot: { ...currentPatient.vitals, temperature: 38.6 },
-      threatLevel: "ORANGE",
-      reason: "High Thermal Signature: Surgical-Site Hyperpyrexia Spiked [Abdomen] (38.6°C)",
-      thermalRiskText: "Acute Regional Vasodilation Detected",
-      movementRiskText: "Hyperactive Turning Discomfort",
-      rgbSnapshotColorCode: "#F59E0B",
-      thermalSnapshotColorCode: "#DC2626",
-      acknowledged: true,
-      ackBy: "Staff Nurse Henderson, RN",
-      ackTime: "12:15:30 AM",
-      resolutionStatus: "Resolved & Signed Off",
-      severityRank: 3
-    },
-    {
-      id: "inc-103",
-      timestamp: "12:08:44 AM",
-      patientId: currentPatient.id,
-      patientName: currentPatient.name,
-      vitalsSnapshot: { ...currentPatient.vitals, SpO2: 89 } as any,
-      threatLevel: "RED",
-      reason: "Emergency Bedside Request: Point To Chest (Hearts Sign) Detected",
-      thermalRiskText: "Peripheral Vasoconstriction Standard",
-      movementRiskText: "Respiratory muscle recruitment distress",
-      rgbSnapshotColorCode: "#EF4444",
-      thermalSnapshotColorCode: "#4338CA",
-      acknowledged: true,
-      ackBy: "Duty Lead Carter, BSN",
-      ackTime: "12:09:12 AM",
-      resolutionStatus: "Resolved & Signed Off",
-      severityRank: 4
-    }
-  ]);
+  // Incidents recorded in this session (alarms, gesture requests and manual snapshots).
+  const [incidents, setIncidents] = useState<ForensicIncident[]>([]);
 
   // Decisional Command Logs list
   const [decisionalLogs, setDecisionalLogs] = useState<string[]>([]);
@@ -687,7 +651,7 @@ export function CaresyncGuardianAi({
     // Write into logs console
     setDecisionalLogs(prev => [
       ...prev,
-      `[${timeStr}] 🖐️ SIGN RECOGNITION LOCK: "${profile.name.toUpperCase()}" Recognized (Confidence ${profile.baseConfidence}%). Escalled to lvl ${matchedEscalation}.`
+      `[${timeStr}] 🖐️ SIGN RECOGNITION LOCK: "${profile.name.toUpperCase()}" Recognized (Confidence ${profile.baseConfidence}%). Escalated to lvl ${matchedEscalation}.`
     ].slice(-24));
 
     // Send upstairs
@@ -825,7 +789,7 @@ export function CaresyncGuardianAi({
         <div className="absolute inset-x-0 top-0 z-40 bg-red-950/95 border-b-2 border-red-500 px-4 py-3 flex flex-col sm:flex-row gap-3 items-center justify-between text-white animate-fade-in shadow-[0_10px_30px_rgba(0,0,0,0.8)]">
           
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-red-650 animate-ping">
+            <div className="p-2 rounded-lg bg-red-700 animate-ping">
               <Siren className="h-6 w-6 text-white" />
             </div>
             <div className="flex flex-col">
@@ -833,7 +797,7 @@ export function CaresyncGuardianAi({
                 CRITICAL INTRUSION THREAT ALERT DETECTED
               </span>
               <h2 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-1.5 mt-1">
-                <ShieldAlert className="h-4.5 w-4.5 text-yellow-450 animate-bounce" />
+                <ShieldAlert className="h-4.5 w-4.5 text-yellow-400 animate-bounce" />
                 {alarmTriggerSource || "Complication Spillover Detected"}
               </h2>
             </div>
@@ -849,7 +813,7 @@ export function CaresyncGuardianAi({
             </button>
             <button
               onClick={handleAcknowledgeAlarm}
-              className="px-5 py-2.5 bg-white text-black hover:bg-slate-105 active:scale-95 text-xs font-black uppercase tracking-widest rounded-lg transition duration-150 shadow-[0_4px_12px_rgba(255,255,255,0.4)] cursor-pointer"
+              className="px-5 py-2.5 bg-white text-black hover:bg-slate-100 active:scale-95 text-xs font-black uppercase tracking-widest rounded-lg transition duration-150 shadow-[0_4px_12px_rgba(255,255,255,0.4)] cursor-pointer"
               id="btn-manual-ack-guardian-alarm"
             >
               Acknowledge & Mute Alarm
@@ -900,10 +864,13 @@ export function CaresyncGuardianAi({
           </button>
           <button
             onClick={() => setSoundEnabled(!soundEnabled)}
+            aria-label={soundEnabled ? "Mute alarm sounds" : "Unmute alarm sounds"}
+            aria-pressed={soundEnabled}
+            title={soundEnabled ? "Mute alarm sounds" : "Unmute alarm sounds"}
             className={`p-1.5 rounded-lg border transition cursor-pointer ${
               soundEnabled
                 ? "bg-slate-900 border-slate-700 text-[#4DA3FF]"
-                : "bg-slate-950 border-slate-850 text-slate-600 hover:text-slate-400"
+                : "bg-slate-950 border-slate-800 text-slate-600 hover:text-slate-400"
             }`}
           >
             {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
@@ -979,7 +946,7 @@ export function CaresyncGuardianAi({
           </div>
 
           {/* DYNAMIC VISION BOX FRAME OVERLAY */}
-          <div className="relative aspect-video bg-black/60 outline outline-1 outline-slate-850 rounded-lg overflow-hidden flex items-center justify-center group">
+          <div className="relative aspect-video bg-black/60 outline outline-1 outline-slate-800 rounded-lg overflow-hidden flex items-center justify-center group">
             
             {/* HUD Scan Line Beam moving */}
             <div 
@@ -1024,7 +991,7 @@ export function CaresyncGuardianAi({
                 {/* Legend display bottom scale */}
                 <div className="absolute bottom-1.5 right-2 flex items-center gap-1 font-mono text-[6px] text-slate-400">
                   <span className="text-blue-500 font-bold">BLUE[25°C]</span>
-                  <div className="w-8 h-1 bg-gradient-to-r from-blue-600 via-amber-500 to-red-650" />
+                  <div className="w-8 h-1 bg-gradient-to-r from-blue-600 via-amber-500 to-red-700" />
                   <span className="text-red-500 font-bold">RED[41°C]</span>
                 </div>
               </div>
@@ -1170,7 +1137,7 @@ export function CaresyncGuardianAi({
             {activeWorkspaceTab === "thermal" ? (
               <>
                 <div className="flex flex-col">
-                  <span className="text-[7.5px] font-mono uppercase tracking-wider text-slate-500">Local Incant Hotspot</span>
+                  <span className="text-[7.5px] font-mono uppercase tracking-wider text-slate-500">Local Incision Hotspot</span>
                   <button
                     onClick={() => {
                       setSurgicalInflammationSpike(!surgicalInflammationSpike);
@@ -1219,7 +1186,7 @@ export function CaresyncGuardianAi({
                       coloring = details.threatLevel === "RED" 
                         ? "bg-red-950 border-red-500 text-red-400 font-bold" 
                         : details.threatLevel === "ORANGE" 
-                          ? "bg-orange-850 border-orange-500 text-orange-400 font-bold" 
+                          ? "bg-orange-800 border-orange-500 text-orange-400 font-bold" 
                           : "bg-emerald-950 border-emerald-500 text-emerald-400 font-bold";
                     }
 
@@ -1248,7 +1215,7 @@ export function CaresyncGuardianAi({
                   {(Object.keys(GESTURE_PROFILES) as GuardianGestureType[]).map((gst) => {
                     const isActive = activeGesture === gst;
                     const profile = GESTURE_PROFILES[gst];
-                    let coloring = "bg-slate-950 text-slate-400 border-slate-850 hover:bg-slate-900";
+                    let coloring = "bg-slate-950 text-slate-400 border-slate-800 hover:bg-slate-900";
                     
                     if (isActive) {
                       coloring = profile.severity === "RED"
@@ -1379,7 +1346,7 @@ export function CaresyncGuardianAi({
                     <span className="text-[8px] uppercase tracking-wider font-extrabold leading-tight">{step.label}</span>
                     <span className="text-[6px] text-zinc-400 mt-1 uppercase leading-none block line-clamp-2">{step.desc}</span>
                     <div className="w-full h-1 bg-black rounded-full overflow-hidden mt-2">
-                      <div className={`h-full ${isActive ? (step.lvl === 4 ? "bg-red-505" : "bg-sky-450") : "bg-slate-900"}`} style={{ width: "100%" }} />
+                      <div className={`h-full ${isActive ? (step.lvl === 4 ? "bg-red-500" : "bg-sky-400") : "bg-slate-900"}`} style={{ width: "100%" }} />
                     </div>
                   </div>
                 );

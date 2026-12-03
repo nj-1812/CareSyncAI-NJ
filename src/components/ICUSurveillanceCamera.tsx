@@ -1,3 +1,4 @@
+import type { CollabTransport } from "../lib/collab";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { 
   Camera, 
@@ -45,7 +46,7 @@ interface AlertLog {
 }
 
 interface ICUSurveillanceCameraProps {
-  ws?: WebSocket | null;
+  ws?: CollabTransport | null;
   remoteDrawings?: Record<string, any[]>;
 }
 

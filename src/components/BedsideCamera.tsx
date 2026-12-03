@@ -1,3 +1,4 @@
+import type { CollabTransport } from "../lib/collab";
 import React, { useState, useEffect, useRef } from "react";
 import { 
   Camera, 
@@ -64,7 +65,7 @@ interface BedsideCameraProps {
   selectedPatientId: string | null;
   onSelectPatient: (id: string | null) => void;
   onTriggerClinicalAlert?: (patient: any, vitalKey: string, val: number, severity: "warning" | "critical") => void;
-  ws?: WebSocket | null;
+  ws?: CollabTransport | null;
   remoteDrawings?: Record<string, any[]>;
 }
 
@@ -289,7 +290,7 @@ export function BedsideCamera({
           <div className="flex items-center gap-2">
             <button
               onClick={() => setGuardianModeActive(false)}
-              className="px-4 py-1.5 rounded-xl border border-slate-705 bg-slate-950 text-slate-300 hover:text-white text-xs font-bold uppercase tracking-wider transition cursor-pointer"
+              className="px-4 py-1.5 rounded-xl border border-slate-700 bg-slate-950 text-slate-300 hover:text-white text-xs font-bold uppercase tracking-wider transition cursor-pointer"
             >
               Switch to Standard CCTV Feed
             </button>
@@ -331,7 +332,7 @@ export function BedsideCamera({
                     <span className="font-bold text-xs truncate text-[#0F172A]">{p.name}</span>
                   </div>
                   <span className={`px-1.5 py-0.5 rounded text-[8px] font-mono leading-none ${
-                    p.trend === "deteriorating" ? "bg-red-50 text-red-500 font-bold font-mono" : "bg-slate-150 text-slate-550 font-mono"
+                    p.trend === "deteriorating" ? "bg-red-50 text-red-500 font-bold font-mono" : "bg-slate-100 text-slate-500 font-mono"
                   }`}>
                     {p.trend === "deteriorating" ? "DTR" : "STB"}
                   </span>
@@ -422,7 +423,7 @@ export function BedsideCamera({
               className={`px-3 py-1.5 rounded-lg border text-[10px] font-mono font-bold uppercase transition flex items-center gap-1.5 cursor-pointer ${
                 sentinelOpen 
                   ? "bg-teal-950/45 border-teal-800 text-teal-400 font-bold" 
-                  : "bg-slate-850 hover:bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
+                  : "bg-slate-800 hover:bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
               }`}
               title={sentinelOpen ? "Close Sentinel AI Assistant" : "Open Sentinel AI Assistant"}
             >
@@ -721,7 +722,7 @@ export function BedsideCamera({
               className={`p-2 rounded-lg border transition ${
                 audioEnabled 
                   ? "bg-cyan-950/20 border-cyan-800/40 text-cyan-400" 
-                  : "bg-transparent border-slate-850 text-slate-500 hover:text-slate-300"
+                  : "bg-transparent border-slate-800 text-slate-500 hover:text-slate-300"
               }`}
               title={audioEnabled ? "Mute ICU Audio Stream" : "Listen Live"}
             >

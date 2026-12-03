@@ -1,17 +1,14 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, Suspense, lazy } from "react";
 import { 
-  Activity, 
-  AlertTriangle, 
+  Activity,  
   TrendingUp, 
   TrendingDown, 
   Minus, 
   Heart, 
   Thermometer, 
   Wind, 
-  Droplet, 
-  Flame, 
-  Clock, 
-  FileText, 
+  Droplet,  
+  Clock,  
   AlertCircle, 
   UserCheck, 
   Stethoscope, 
@@ -43,13 +40,21 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { DigitalTwinWard } from "./components/DigitalTwinWard";
-import { BedsideCamera } from "./components/BedsideCamera";
-import ICUSurveillanceCamera from "./components/ICUSurveillanceCamera";
-import { PpgSensorView } from "./components/PpgSensorView";
-import { SymptomTriage } from "./components/SymptomTriage";
-import CareSyncAiCommandCenter from "./components/CaresyncAiCommandCenter";
-import { generateCareSyncCohort, downloadCSV, CareSyncRow } from "./utils/caresync_generator";
+// Workspace tabs are loaded on demand to keep the initial bundle small.
+const DigitalTwinWard = lazy(() => import("./components/DigitalTwinWard").then(m => ({ default: m.DigitalTwinWard })));
+const BedsideCamera = lazy(() => import("./components/BedsideCamera").then(m => ({ default: m.BedsideCamera })));
+const ICUSurveillanceCamera = lazy(() => import("./components/ICUSurveillanceCamera"));
+const PpgSensorView = lazy(() => import("./components/PpgSensorView").then(m => ({ default: m.PpgSensorView })));
+const SymptomTriage = lazy(() => import("./components/SymptomTriage").then(m => ({ default: m.SymptomTriage })));
+const CareSyncAiCommandCenter = lazy(() => import("./components/CaresyncAiCommandCenter"));
+const CohortExplorer = lazy(() => import("./components/CohortExplorer").then(m => ({ default: m.CohortExplorer })));
+
+const TabFallback = () => (
+  <div className="flex items-center justify-center py-16 text-xs font-mono uppercase tracking-widest text-med-text-sec" role="status">
+    Loading workspace…
+  </div>
+);
+import type { CareSyncRow } from "./utils/caresync_generator";
 import { analyzePatientTrends } from "./utils/predictiveEngine";
 import { ExplainableAiCard } from "./components/ExplainableAiCard";
 import { MultimodalIntelligenceCard } from "./components/MultimodalIntelligenceCard";
@@ -60,6 +65,29 @@ import { NurseCopilotCard } from "./components/NurseCopilotCard";
 import { CollaborativeNotesPanel } from "./components/CollaborativeNotesPanel";
 import { generateNurseActions } from "./utils/nurseCopilot";
 import { VoiceControlCenter } from "./components/VoiceControlCenter";
+import {
+  buildBedsideAssessment,
+  classifyHeartRate,
+  classifyRespiratoryRate,
+  classifySpO2,
+  classifySystolic,
+  classifyTemperature,
+  overallRisk,
+  RISK_RANK,
+  VITAL_CLASSIFIERS,
+  type VitalKey,
+  type VitalStatus
+} from "./shared/clinical";
+import {
+  assessPatient,
+  fetchHealth,
+  generateShiftSummary,
+  SOURCE_LABEL,
+  type ResultSource,
+  type ServerHealth
+} from "./lib/api";
+import { addNote } from "./lib/notes";
+import { CollabClient, type CollabStatus } from "./lib/collab";
 
 // === PATIENT DATA MODEL TYPES ===
 interface Vitals {
@@ -84,6 +112,7 @@ interface AIAssessment {
   assessment: string;
   interventions: string[];
   timestamp: string;
+  source?: ResultSource;
 }
 
 interface Patient {
@@ -110,6 +139,10 @@ interface Patient {
   timeToCrash?: number;
   artifactPreset?: ArtifactType | "None";
   lastArtifactAnalysis?: ArtifactAnalysis | null;
+  /** Homeostatic set-point the simulation reverts to (defaults to the admission vitals). */
+  baseline?: Vitals;
+  /** Active acute-deterioration episode in the simulation, if any. */
+  episode?: { startedAt: number; recoverAt: number; target: Vitals } | null;
 }
 
 interface ClinicalAlert {
@@ -122,6 +155,8 @@ interface ClinicalAlert {
   vitalName: string;
   value: string;
   severity: "warning" | "critical";
+  /** "rose" / "fell" when the alert is about a numeric vital crossing a threshold. */
+  direction?: "rose" | "fell";
   isArtifact?: boolean;
   artifactAnalysis?: ArtifactAnalysis;
 }
@@ -133,6 +168,19 @@ interface StatusInfo {
   border: string;
   textIcon: string;
 }
+
+// Key used to resolve "the same" alert on other clinicians' screens (each runs its own feed).
+const alertMatchKey = (a: { patientId: string; vitalName: string; severity: string }) =>
+  `match|${a.patientId}|${a.vitalName}|${a.severity}`;
+
+// Human-readable names for the vital keys used in alerts.
+const ALERT_LABELS: Record<string, string> = {
+  SPO2: "SpO₂",
+  HR: "heart rate",
+  BP_SYS: "systolic BP",
+  TEMP: "temperature",
+  RR: "respiratory rate"
+};
 
 // === AVAILABLE SYSTEM NURSES (For nurse assignment feature) ===
 const WARD_NURSES = [
@@ -372,126 +420,44 @@ const INITIAL_PATIENTS: Patient[] = [
   }
 ];
 
-// === VITALS THRESHOLD CLASSIFICATION LOGIC ===
+// === VITALS THRESHOLD CLASSIFICATION (thresholds live in ./shared/clinical) ===
+const STATUS_STYLES: Record<VitalStatus, StatusInfo> = {
+  critical: { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" },
+  warning: { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" },
+  normal: { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" }
+};
+
 export function getSpO2Status(val: number): StatusInfo {
-  if (val < 90) return { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" };
-  if (val < 95) return { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" };
-  return { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" };
+  return STATUS_STYLES[classifySpO2(val)];
 }
 
 export function getHeartRateStatus(val: number): StatusInfo {
-  if (val < 50 || val > 120) return { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" };
-  if ((val >= 50 && val <= 59) || (val >= 101 && val <= 120)) return { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" };
-  return { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" };
+  return STATUS_STYLES[classifyHeartRate(val)];
 }
 
 export function getSystolicStatus(val: number): StatusInfo {
-  if (val < 80 || val > 160) return { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" };
-  if ((val >= 80 && val <= 89) || (val >= 141 && val <= 160)) return { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" };
-  return { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" };
+  return STATUS_STYLES[classifySystolic(val)];
 }
 
 export function getTemperatureStatus(val: number): StatusInfo {
-  if (val < 35.5 || val > 38.5) return { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" };
-  if ((val >= 35.5 && val <= 36.0) || (val >= 37.6 && val <= 38.5)) return { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" };
-  return { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" };
+  return STATUS_STYLES[classifyTemperature(val)];
 }
 
 export function getRespiratoryRateStatus(val: number): StatusInfo {
-  if (val < 10 || val > 25) return { status: "critical", color: "text-med-error", bg: "bg-med-error/10", border: "border-med-error/20", textIcon: "🔴" };
-  if ((val >= 10 && val <= 11) || (val >= 21 && val <= 25)) return { status: "warning", color: "text-med-warning", bg: "bg-med-warning/10", border: "border-med-warning/20", textIcon: "🟡" };
-  return { status: "normal", color: "text-med-success", bg: "bg-med-success/10", border: "border-med-success/20", textIcon: "🟢" };
+  return STATUS_STYLES[classifyRespiratoryRate(val)];
 }
 
 // === OVERALL PATIENT RISK EVALUATOR ===
 export function getPatientOverallRisk(patient: Patient): "Critical" | "High" | "Moderate" | "Low" {
-  const { vitals } = patient;
-  const spo2Stat = getSpO2Status(vitals.spo2).status;
-  const hrStat = getHeartRateStatus(vitals.heartRate).status;
-  const sbpStat = getSystolicStatus(vitals.systolic).status;
-  const tempStat = getTemperatureStatus(vitals.temperature).status;
-  const rrStat = getRespiratoryRateStatus(vitals.respiratoryRate).status;
-
-  const statuses = [spo2Stat, hrStat, sbpStat, tempStat, rrStat];
-  const criticalCount = statuses.filter(s => s === "critical").length;
-  const warningCount = statuses.filter(s => s === "warning").length;
-
-  if (vitals.spo2 <= 88 || criticalCount >= 2) {
-    return "Critical";
-  }
-  if (criticalCount === 1 || warningCount >= 3) {
-    return "High";
-  }
-  if (warningCount >= 1) {
-    return "Moderate";
-  }
-  return "Low";
+  return overallRisk(patient.vitals);
 }
 
-// === CLINICAL HIGH-FIDELITY RULE-BASED BACKUP ANALYZER ===
+// === RULE-BASED BEDSIDE ASSESSMENT (shared with the /api server routes) ===
 function generateBackupAssessment(patient: Patient): AIAssessment {
-  const { name, vitals, admissionReason } = patient;
-  const risk = getPatientOverallRisk(patient);
-  
-  // Define custom clinically structured responses based on the primary physiological deviations
-  let assessment = "";
-  const interventions: string[] = [];
-
-  // Look for SpO2 abnormalities
-  const spo2Info = getSpO2Status(vitals.spo2);
-  const hrInfo = getHeartRateStatus(vitals.heartRate);
-  const bpInfo = getSystolicStatus(vitals.systolic);
-  const rrInfo = getRespiratoryRateStatus(vitals.respiratoryRate);
-  const tempInfo = getTemperatureStatus(vitals.temperature);
-
-  if (spo2Info.status === "critical") {
-    assessment = `Critical respiratory failure watch for ${name}. Patient displays severe arterial oxygen desaturation (SpO2: ${vitals.spo2}%) overlying ${admissionReason}. Immediate titration of high-flow oxygen or invasive ventilatory parameters is required to combat worsening alveolar hypoventilation.`;
-    interventions.push("Maximize oxygen support: escalate to non-rebreather mask or adjust mechanical ventilation PEEP/FiO2.");
-    interventions.push("Obtain urgent Arterial Blood Gas (ABG) and check airway patency immediately.");
-    interventions.push("Notify Respiratory Therapy and ICU Attending to prepare for emergency intubation if desaturation persists.");
-  } else if (hrInfo.status === "critical" && vitals.heartRate > 120) {
-    assessment = `Critical sinus tachycardia / suspected tachyarrhythmia (HR: ${vitals.heartRate} bpm) detected in ${name}. The significant elevation elevates myocardial oxygen demand, threatening cellular ischemia and cardiac output collapse. Quick cardiac tracing is required.`;
-    interventions.push("Obtain immediate 12-lead Electrocardiogram (ECG) to identify underlying rhythm (e.g. SVT, Afib with RVR).");
-    interventions.push("Assess hydration, core blood pressure, and run urgent electrolyte panels (K+, Mg++).");
-    interventions.push("Prepare rate-controlling infusion (e.g., Amiodarone or Metoprolol) or synchronize cardioversion kit at bedside.");
-  } else if (bpInfo.status === "critical" && vitals.systolic < 80) {
-    assessment = `Severe hemodynamical compromise/hypotensive shock state detected (BP: ${vitals.systolic}/${vitals.diastolic} mmHg) in ${name}. Profound hypotension threatens vital organ hypoperfusion, necessitating acute vasoactive drug titration or emergency fluid resuscitation.`;
-    interventions.push("Set the bed to Trendelenburg positioning to optimize cerebral and central venous blood flow.");
-    interventions.push("Verify patent large-bore venous access or check arterial transducer calibration; review vasopressor drip (Norepinephrine) rates.");
-    interventions.push("Administer stat fluid bolus if clinically indicated by hypovolemic assessment.");
-  } else if (rrInfo.status === "critical") {
-    assessment = `Severe respiratory dysfunction manifested by tachypnea (RR: ${vitals.respiratoryRate}/min) in ${name}. This severe breathing pattern represents diaphragmatic strain and work-of-breathing failure, typically compensating for acidosis or pulmonary edema.`;
-    interventions.push("Perform auscultation for bilateral breath sounds, wet crackles, or wheezing immediately.");
-    interventions.push("Confirm compliance with oxygen delivery; check tidal volumes or mechanical ventilator trigger sensitivity.");
-    interventions.push("Request stat portable chest radiograph (CXR) to rule out pneumothorax, effusion, or worsening infiltrates.");
-  } else {
-    // High-Fidelity generic high/moderate risk fallback
-    if (risk === "High" || risk === "Critical") {
-      assessment = `Systemic instability detected in ${name} with multi-system vitals fluctuation. Close monitoring is recommended as the patient is showing physiological exhaustion overlays of their primary admit: ${admissionReason}.`;
-      interventions.push("Complete a head-to-toe clinical assessment and verify fluid intake/output hourly.");
-      interventions.push("Cross-reference current vitals with bedside lab data and update blood culture/sepsis markers.");
-      interventions.push("Hold secondary non-vital drugs and coordinate urgent bedside clinician team review.");
-    } else {
-      assessment = `Patient ${name} is demonstrating mild homeostatic deviations. Vitals show slight fluctuations but remain stable under ongoing ICU supportive therapies. Continue standard ward surveillance protocols.`;
-      interventions.push("Verify non-invasive vital sign sensors and confirm stable trace lines.");
-      interventions.push("Continue scheduled vital signs record every 2 to 4 hours.");
-      interventions.push("Ensure patient comfort and review standard discharge or transition checklists.");
-    }
-  }
-
-  // Guarantee 3 interventions
-  while (interventions.length < 3) {
-    interventions.push("Maintain continuous cardiac telemetry and pulse oximeter monitoring.");
-  }
-  if (interventions.length > 3) {
-    interventions.length = 3;
-  }
-
   return {
-    risk,
-    assessment,
-    interventions,
-    timestamp: new Date().toLocaleTimeString("en-US", { hour12: false })
+    ...buildBedsideAssessment(patient),
+    timestamp: new Date().toLocaleTimeString("en-US", { hour12: false }),
+    source: "browser"
   };
 }
 
@@ -569,17 +535,10 @@ export default function App() {
   
   const [presenceList, setPresenceList] = useState<Record<string, any>>({});
   const [remoteDrawings, setRemoteDrawings] = useState<Record<string, any>>({});
-  const [collaborativeResolvedAlerts, setCollaborativeResolvedAlerts] = useState<string[]>([]);
-  const [notesSyncTrigger, setNotesSyncTrigger] = useState<number>(0);
   
-  const wsRef = useRef<WebSocket | null>(null);
-
-  // Helper to generate dynamic WebSocket URL
-  const getWebSocketUrl = (path: string) => {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host;
-    return `${protocol}//${host}${path}`;
-  };
+  const wsRef = useRef<CollabClient | null>(null);
+  const [collabStatus, setCollabStatus] = useState<CollabStatus>("connecting");
+  const patientsRef = useRef<Patient[]>([]);
 
   const sendPresence = (ptId: string | null, x: number = 0, y: number = 0) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -596,189 +555,111 @@ export default function App() {
     }
   };
 
-  // Track active selected patient in ref for WS closures
+  // Track active selected patient in ref for collaboration closures
   const activeSelectedPatientIdRef = useRef<string | null>(null);
 
-  // Connect to Collaboration Hub
+  // Connect to the collaboration hub (or the same-browser relay when no hub is configured)
   useEffect(() => {
-    const wsUrl = getWebSocketUrl(`/ws/collaboration?clientId=${clientId}`);
-    let socket: WebSocket;
-    let reconnectTimeout: any;
-
-    function connect() {
-      console.log("[WS-CLIENT] Connecting to collaboration hub:", wsUrl);
-      socket = new WebSocket(wsUrl);
-      wsRef.current = socket;
-
-      socket.onopen = () => {
-        console.log("[WS-CLIENT] Collaboration hub connected");
-        sendPresence(activeSelectedPatientIdRef.current);
-      };
-
-      socket.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          
-          if (data.toolCall) {
-            const { name, args } = data.toolCall;
-            const sendToolResponseToken = (sock: WebSocket, toolName: string, payload: any) => {
-              if (sock && sock.readyState === WebSocket.OPEN) {
-                sock.send(JSON.stringify({
-                  type: "tool:response",
-                  name: toolName,
-                  payload: payload
-                }));
-              }
-            };
-
-            (async () => {
-              try {
-                switch (name) {
-                  case 'navigate_to_screen': {
-                    const target = args.target_screen?.toLowerCase() || "";
-                    if (target.includes("dashboard") || target.includes("grid")) {
-                      setActiveTab("grid");
-                    } else if (target.includes("symptom") || target.includes("triage") || target.includes("log")) {
-                      setActiveTab("triage");
-                    } else if (target.includes("prescription") || target.includes("ppg")) {
-                      setActiveTab("ppg");
-                    } else if (target.includes("appointment") || target.includes("twin")) {
-                      setActiveTab("twin");
-                    } else if (target.includes("sandbox") || target.includes("disease")) {
-                      setActiveTab("diseaseSandbox");
-                    } else if (target.includes("cam") || target.includes("surveillance") || target.includes("video")) {
-                      setActiveTab("cams");
-                    } else if (target.includes("ai") || target.includes("command") || target.includes("analytics")) {
-                      setActiveTab("aiCommandCenter");
-                    } else {
-                      const validTabs = ["grid", "twin", "diseaseSandbox", "cams", "ppg", "triage", "aiCommandCenter"];
-                      if (validTabs.includes(args.target_screen)) {
-                        setActiveTab(args.target_screen as any);
-                      }
-                    }
-                    break;
-                  }
-
-                  case 'record_patient_symptoms': {
-                    const targetPatientId = activeSelectedPatientIdRef.current || "PT-001";
-                    const response = await fetch(`/api/patients/${targetPatientId}/notes`, {
-                      method: "POST",
-                      headers: {
-                        "Content-Type": "application/json"
-                      },
-                      body: JSON.stringify({
-                        note_text: `Live agent recorded symptoms: ${args.symptoms_description}`,
-                        author: "System Agent"
-                      })
-                    });
-
-                    if (response.ok) {
-                      window.dispatchEvent(new CustomEvent("sync:notes", {
-                        detail: { patientId: targetPatientId }
-                      }));
-
-                      if (socket && socket.readyState === WebSocket.OPEN) {
-                        socket.send(JSON.stringify({
-                          type: "note:sync",
-                          payload: {
-                            patientId: targetPatientId,
-                            author: "System Agent"
-                          }
-                        }));
-                      }
-                    }
-                    break;
-                  }
-
-                  case 'trigger_emergency_alert': {
-                    const timestampStr = new Date().toLocaleTimeString("en-US", { hour12: false });
-                    const patientName = activeSelectedPatientIdRef.current ? (patients.find(pt => pt.id === activeSelectedPatientIdRef.current)?.name || "Eleanor Vance") : "Eleanor Vance";
-                    const reason = args.trigger_reason || "User expressed severe frustration/helplessness with daily tasks";
-                    
-                    setEmergencyAlert({
-                      isFiring: true,
-                      reason,
-                      timestamp: timestampStr,
-                      assignedStaff: "Sarah Jenkins, RN (Ward B Charge Lead)",
-                      caretakerContact: "Dr. Allison Reed (Attending ICU Cardiologist) [Paging...]"
-                    });
-
-                    const newAlert: ClinicalAlert = {
-                      id: `EMG-${Math.random().toString(36).substr(2, 5).toUpperCase()}`,
-                      timestamp: timestampStr,
-                      timestampStr: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-                      patientId: activeSelectedPatientIdRef.current || "PT-001",
-                      patientName: patientName,
-                      ward: "ICU A",
-                      vitalName: "PANIC ALERT",
-                      value: reason,
-                      severity: "critical",
-                      isArtifact: false
-                    };
-
-                    setAlerts(prev => [newAlert, ...prev].slice(0, 20));
-                    setActiveAlertCount(c => c + 1);
-                    break;
-                  }
-                }
-                sendToolResponseToken(socket, name, { status: "success" });
-              } catch (err) {
-                console.error("Error executing dynamic toolCall:", err);
-                sendToolResponseToken(socket, name, { status: "error", message: String(err) });
-              }
-            })();
-            return;
+    const handleMessage = (data: any) => {
+      if (data.toolCall) {
+        const { name, args = {} } = data.toolCall;
+        const reply = (payload: any) => {
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(JSON.stringify({ type: "tool:response", name, payload }));
           }
-
-          if (data.type === "sync:initial") {
-            setPresenceList(data.presence || {});
-            setRemoteDrawings(data.drawings || {});
-            setCollaborativeResolvedAlerts(data.resolvedAlerts || []);
-          } else if (data.type === "presence:list") {
-            setPresenceList(data.presence || {});
-          } else if (data.type === "draw:stroke") {
-            const key = data.key;
-            setRemoteDrawings(prev => {
-              const current = prev[key] || [];
-              return { ...prev, [key]: [...current, data.stroke] };
-            });
-          } else if (data.type === "draw:clear") {
-            const key = data.key;
-            setRemoteDrawings(prev => ({ ...prev, [key]: [] }));
-          } else if (data.type === "alert:resolve") {
-            const alertId = data.alertId;
-            setCollaborativeResolvedAlerts(prev => [...prev, alertId]);
-            // Dynamically filter matching alerts in sidebar
-            setAlerts(prev => prev.filter(alt => alt.id !== alertId));
-          } else if (data.type === "note:sync") {
-            // Dispatch dynamic window event to sync child clipboard panels
-            window.dispatchEvent(new CustomEvent("sync:notes", { detail: { patientId: data.patientId } }));
+        };
+        (async () => {
+          try {
+            switch (name) {
+              case "navigate_to_screen": {
+                const target = String(args.target_screen || "").toLowerCase();
+                if (target.includes("dashboard") || target.includes("grid")) setActiveTab("grid");
+                else if (target.includes("symptom") || target.includes("triage") || target.includes("log")) setActiveTab("triage");
+                else if (target.includes("prescription") || target.includes("ppg")) setActiveTab("ppg");
+                else if (target.includes("appointment") || target.includes("twin")) setActiveTab("twin");
+                else if (target.includes("sandbox") || target.includes("disease")) setActiveTab("diseaseSandbox");
+                else if (target.includes("cam") || target.includes("surveillance") || target.includes("video")) setActiveTab("cams");
+                else if (target.includes("command") || target.includes("analytics") || target === "ai") setActiveTab("aiCommandCenter");
+                break;
+              }
+              case "record_patient_symptoms": {
+                const targetPatientId = activeSelectedPatientIdRef.current || "PT-001";
+                await addNote(targetPatientId, `Live agent recorded symptoms: ${args.symptoms_description || ""}`, "System Agent");
+                window.dispatchEvent(new CustomEvent("sync:notes", { detail: { patientId: targetPatientId } }));
+                client.send(JSON.stringify({ type: "note:sync", payload: { patientId: targetPatientId, author: "System Agent" } }));
+                break;
+              }
+              case "trigger_emergency_alert": {
+                raiseEmergency(args.trigger_reason || "Emergency requested by the voice agent");
+                break;
+              }
+              default:
+                reply({ status: "error", message: `Unknown tool ${name}` });
+                return;
+            }
+            reply({ status: "success" });
+          } catch (err) {
+            console.error("Error executing tool call:", err);
+            reply({ status: "error", message: String(err) });
           }
-        } catch (e) {
-          console.error("[WS-CLIENT] Broadcast parse error:", e);
-        }
-      };
+        })();
+        return;
+      }
 
-      socket.onclose = () => {
-        console.log("[WS-CLIENT] Connection closed, retrying in 3s...");
-        reconnectTimeout = setTimeout(connect, 3000);
-      };
+      if (data.type === "sync:initial") {
+        setPresenceList(data.presence || {});
+        setRemoteDrawings(data.drawings || {});
+        const resolved: string[] = data.resolvedAlerts || [];
+        if (resolved.length) setAlerts(prev => prev.filter(alt => !resolved.includes(alt.id)));
+      } else if (data.type === "presence:list") {
+        setPresenceList(data.presence || {});
+      } else if (data.type === "draw:stroke") {
+        const key = data.key;
+        setRemoteDrawings(prev => ({ ...prev, [key]: [...(prev[key] || []), data.stroke] }));
+      } else if (data.type === "draw:clear") {
+        const key = data.key;
+        setRemoteDrawings(prev => ({ ...prev, [key]: [] }));
+      } else if (data.type === "alert:resolve") {
+        // Each client runs its own monitor feed, so match on patient + vital + severity as well as id.
+        const alertId = data.alertId;
+        const match = typeof alertId === "string" ? alertId.split("|") : [];
+        setAlerts(prev =>
+          prev.filter(alt => {
+            if (alt.id === alertId) return false;
+            if (match.length === 4 && match[0] === "match") {
+              return !(alt.patientId === match[1] && alt.vitalName === match[2] && alt.severity === match[3]);
+            }
+            return true;
+          })
+        );
+      } else if (data.type === "note:sync") {
+        window.dispatchEvent(new CustomEvent("sync:notes", { detail: { patientId: data.patientId } }));
+      }
+    };
 
-      socket.onerror = (err) => {
-        console.warn("[WS-CLIENT] Socket connection failed:", err);
-        socket.close();
-      };
-    }
-
-    connect();
+    const client = new CollabClient(clientId, handleMessage, setCollabStatus);
+    wsRef.current = client;
+    client.start();
+    sendPresence(activeSelectedPatientIdRef.current);
 
     return () => {
-      if (socket) {
-        socket.close();
-      }
-      clearTimeout(reconnectTimeout);
+      client.stop();
+      if (wsRef.current === client) wsRef.current = null;
     };
   }, [clientId]);
+
+  // Which optional server capabilities are available (AI model, shared notes store).
+  const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
+  useEffect(() => {
+    let active = true;
+    const check = () => fetchHealth().then(h => active && setServerHealth(h));
+    check();
+    const id = setInterval(check, 60000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
 
   // Track live mousemove coordinates
   useEffect(() => {
@@ -804,6 +685,7 @@ export default function App() {
   }, [username]);
 
   const [patients, setPatients] = useState<Patient[]>(INITIAL_PATIENTS);
+  patientsRef.current = patients;
   const [selectedWard, setSelectedWard] = useState<string>("All");
   const [severityFilter, setSeverityFilter] = useState<"All" | "Critical">("All");
   const [activeTab, setActiveTab] = useState<"grid" | "twin" | "diseaseSandbox" | "cams" | "ppg" | "triage" | "aiCommandCenter">("grid");
@@ -818,24 +700,15 @@ export default function App() {
     outcome: "All"
   });
 
-  // CareSync 15K Cohort Management States
-  const [subSandboxTab, setSubSandboxTab] = useState<"features" | "caresync">("caresync");
-  const [caresyncCohort, setCaresyncCohort] = useState<CareSyncRow[]>([]);
-  const [csSearchId, setCsSearchId] = useState<string>("");
-  const [csFilterProfile, setCsFilterProfile] = useState<string>("All");
-  const [csFilterArtifact, setCsFilterArtifact] = useState<string>("All");
-  const [csCurrentPage, setCsCurrentPage] = useState<number>(1);
-  const [csCohortSize, setCsCohortSize] = useState<number>(15000);
-  const [csRandomSeed, setCsRandomSeed] = useState<number>(42);
-  const [isCohortActive, setIsCohortActive] = useState<boolean>(false);
-  const [csSelectedRow, setCsSelectedRow] = useState<CareSyncRow | null>(null);
-  const [csInjectionProgress, setCsInjectionProgress] = useState<string | null>(null);
-  const [csSelectedBedId, setCsSelectedBedId] = useState<string>("PT-001");
   const [alerts, setAlerts] = useState<ClinicalAlert[]>([]);
+  // Unresolved clinical (non-artifact) alerts currently in the feed.
+  const activeAlertCount = alerts.filter(a => !a.isArtifact).length;
   const [loadingAssessments, setLoadingAssessments] = useState<Record<string, boolean>>({});
-  const [activeAlertCount, setActiveAlertCount] = useState<number>(0);
   const [assignedNurses, setAssignedNurses] = useState<Record<string, string>>({});
-  const [flaggedForDoctors, setFlaggedForDoctors] = useState<Record<string, boolean>>({});
+  const assignedNursesRef = useRef<Record<string, string>>({});
+  assignedNursesRef.current = assignedNurses;
+  // Patients flagged for urgent doctor review: patientId -> time the request was made.
+  const [flaggedForDoctors, setFlaggedForDoctors] = useState<Record<string, string>>({});
   const [expandedPredictiveId, setExpandedPredictiveId] = useState<Record<string, boolean>>({});
   const [expandedMultimodalId, setExpandedMultimodalId] = useState<Record<string, boolean>>({});
   const [expandedGestureId, setExpandedGestureId] = useState<Record<string, boolean>>({});
@@ -848,14 +721,42 @@ export default function App() {
   });
   const [isShiftSummaryOpen, setIsShiftSummaryOpen] = useState<boolean>(false);
   const [handoverCopied, setHandoverCopied] = useState<boolean>(false);
+  const [handoverCopyFailed, setHandoverCopyFailed] = useState<boolean>(false);
 
-  const handleCopyHandover = () => {
+  const handleCopyHandover = async () => {
     if (!shiftSummary.content) return;
-    navigator.clipboard.writeText(shiftSummary.content);
-    setHandoverCopied(true);
-    setTimeout(() => {
-      setHandoverCopied(false);
-    }, 2050);
+    try {
+      await navigator.clipboard.writeText(shiftSummary.content);
+      setHandoverCopied(true);
+    } catch {
+      // Clipboard can be blocked (permissions / insecure context): select the text instead.
+      const area = document.getElementById("handover-print-area");
+      if (area) {
+        const range = document.createRange();
+        range.selectNodeContents(area);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+      setHandoverCopyFailed(true);
+      setTimeout(() => setHandoverCopyFailed(false), 4000);
+      return;
+    }
+    setTimeout(() => setHandoverCopied(false), 2050);
+  };
+
+  const handleDownloadHandover = () => {
+    if (!shiftSummary.content) return;
+    const blob = new Blob([shiftSummary.content], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    a.href = url;
+    a.download = `caresync-handover-${stamp}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handlePrintHandover = () => {
@@ -998,7 +899,7 @@ export default function App() {
   });
   const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [authProgress, setAuthProgress] = useState<string>("");
-  const [authSuccess, setAuthSuccess] = useState<boolean>(false);
+  const [, setAuthSuccess] = useState<boolean>(false);
 
   // Fluctuating vitals states for live EKG telemetry rendering on the left panel
   const [liveHr, setLiveHr] = useState<number>(75);
@@ -1037,21 +938,6 @@ export default function App() {
   const criticalFlashingIdsRef = useRef<Set<string>>(new Set());
   const lastAlertTimeRef = useRef<Record<string, number>>({});
   const videoRef = useRef<HTMLVideoElement>(null);
-
-  // === INITIAL COHORT POPULATION FOR CARE-SYNC 15K PATIENTS ===
-  useEffect(() => {
-    try {
-      const dataset = generateCareSyncCohort(csCohortSize, csRandomSeed);
-      setCaresyncCohort(dataset);
-      setIsCohortActive(true);
-      if (dataset.length > 0) {
-        setCsSelectedRow(dataset[0]);
-      }
-      setCsCurrentPage(1); // reset to page 1 on cohort regeneration
-    } catch (err) {
-      console.error("CareSync initialization error:", err);
-    }
-  }, [csCohortSize, csRandomSeed]);
 
   const handleVideoCompletion = () => {
     if (introTransitioning) return;
@@ -1103,9 +989,16 @@ export default function App() {
       try {
         await video.play();
         setIsPlaybackBlocked(false);
-      } catch (err) {
-        console.warn("Unmuted autoplay was blocked by the browser. Awaiting user interaction to play with full sound.", err);
+      } catch {
+        // Browsers block autoplay with sound until the user interacts. Play muted instead
+        // and offer an "Enable sound" button.
+        video.muted = true;
         setIsPlaybackBlocked(true);
+        try {
+          await video.play();
+        } catch {
+          /* even muted autoplay blocked: the Skip button and 20 s fallback still work */
+        }
       }
     };
 
@@ -1190,108 +1083,146 @@ export default function App() {
     }
   }, [alerts]);
 
+  // === ALERT FEED HELPERS ===
+  const MAX_ALERTS = 100;
+  const pushAlert = (alert: ClinicalAlert) => {
+    setAlerts(prev => [alert, ...prev.filter(a => a.id !== alert.id)].slice(0, MAX_ALERTS));
+  };
+
+  const newAlertId = (prefix: string) =>
+    `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+  const raiseEmergency = (reason: string) => {
+    const now = new Date();
+    const ptId = activeSelectedPatientIdRef.current || "PT-001";
+    const pt = patientsRef.current.find(x => x.id === ptId);
+    const nurse = assignedNursesRef.current[ptId];
+    setEmergencyAlert({
+      isFiring: true,
+      reason,
+      timestamp: now.toLocaleTimeString("en-US", { hour12: false }),
+      assignedStaff: nurse || "Ward charge nurse (no nurse assigned to this bed)",
+      caretakerContact: "On-call ICU physician — page sent"
+    });
+    pushAlert({
+      id: newAlertId("EMG"),
+      timestamp: now.toLocaleTimeString("en-US", { hour12: false }),
+      timestampStr: now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      patientId: ptId,
+      patientName: pt?.name || ptId,
+      ward: pt?.ward || "Unknown ward",
+      vitalName: "EMERGENCY",
+      value: reason,
+      severity: "critical",
+      isArtifact: false
+    });
+  };
+
+  // Maps the short vital keys used by alert triggers to the shared clinical vital keys.
+  const ALERT_VITAL_KEYS: Record<string, VitalKey> = {
+    spo2: "spo2",
+    hr: "heartRate",
+    bp_sys: "systolic",
+    temp: "temperature",
+    rr: "respiratoryRate"
+  };
+  const NORMAL_MID: Record<VitalKey, number> = { spo2: 97, heartRate: 80, systolic: 115, temperature: 36.8, respiratoryRate: 16 };
+
   // === AUXILIARY DYNAMIC ALERT DISPATCHER ===
   const triggerAlert = (patient: Patient, vitalKey: string, val: number, severity: "warning" | "critical", unit: string) => {
-    const key = `${patient.id}-${vitalKey}`;
+    const key = `${patient.id}-${vitalKey}-${severity}`;
     const nowMs = Date.now();
-    
-    // Throttle duplicate alerts for the same patient - vital combination to prevent feed spam (12 seconds window)
+
+    // Throttle identical alerts (same patient, vital and severity) to avoid feed spam.
     if (lastAlertTimeRef.current[key] && nowMs - lastAlertTimeRef.current[key] < 12000) {
       return;
     }
-    
     lastAlertTimeRef.current[key] = nowMs;
 
-    // Run AI False Alarm Filter on this incident!
-    const artifactAnalysis = analyzeFalseAlarm(
-      patient.vitals,
-      patient.history,
-      patient.isNoiseDetected,
-      patient.noiseReason,
-      patient.artifactPreset
-    );
+    // Run the AI False Alarm Filter on vital-sign alarms only (not on gesture / camera events).
+    const clinicalKey = ALERT_VITAL_KEYS[vitalKey];
+    const artifactAnalysis =
+      clinicalKey && patient.history
+        ? analyzeFalseAlarm(patient.vitals, patient.history, patient.isNoiseDetected, patient.noiseReason, patient.artifactPreset)
+        : undefined;
 
-    let finalSeverity = severity;
-    let isArtifactAlert = false;
-    let alertValue = val.toString() + " " + unit;
-
-    if (artifactAnalysis.isArtifact) {
-      isArtifactAlert = true;
-      finalSeverity = "warning"; // Demote so it doesn't flash red / count as emergency
-      alertValue = "Likely sensor artifact detected. Please verify equipment.";
-      console.log(`[FALSE ALARM FILTERED] Intercepted raw ${severity.toUpperCase()} on pt ${patient.id}. Cause: ${artifactAnalysis.rootCause}. Confidence: ${artifactAnalysis.confidence}%`);
+    const isArtifactAlert = Boolean(artifactAnalysis?.isArtifact);
+    if (isArtifactAlert) {
+      // Only one artifact notice per patient every 2 minutes.
+      const artifactKey = `${patient.id}-artifact`;
+      if (lastAlertTimeRef.current[artifactKey] && nowMs - lastAlertTimeRef.current[artifactKey] < 120000) return;
+      lastAlertTimeRef.current[artifactKey] = nowMs;
     } else {
-      // Trigger visual flash trigger for real clinical alarms
       criticalFlashingIdsRef.current.add(patient.id);
       setTimeout(() => {
         criticalFlashingIdsRef.current.delete(patient.id);
       }, 2500);
     }
 
-    const newAlert: ClinicalAlert = {
-      id: `ALT-${Math.random().toString(36).substr(2, 5).toUpperCase()}`,
-      timestamp: new Date().toLocaleTimeString("en-US", { hour12: false }),
-      timestampStr: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+    const direction: ClinicalAlert["direction"] = clinicalKey ? (val < NORMAL_MID[clinicalKey] ? "fell" : "rose") : undefined;
+    const displayValue = vitalKey === "temp" ? val.toFixed(1) : String(Math.round(val * 10) / 10);
+    const now = new Date();
+
+    pushAlert({
+      id: newAlertId("ALT"),
+      timestamp: now.toLocaleTimeString("en-US", { hour12: false }),
+      timestampStr: now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
       patientId: patient.id,
       patientName: patient.name,
       ward: patient.ward,
-      vitalName: isArtifactAlert ? `ARTIFACT [${(artifactAnalysis.rootCause || "").toUpperCase()}]` : vitalKey.toUpperCase(),
-      value: alertValue,
-      severity: finalSeverity,
+      vitalName: isArtifactAlert ? `ARTIFACT [${(artifactAnalysis?.rootCause || "").toUpperCase()}]` : vitalKey.toUpperCase(),
+      value: isArtifactAlert ? "Likely sensor artifact detected. Please verify equipment." : `${displayValue} ${unit}`,
+      severity: isArtifactAlert ? "warning" : severity,
+      direction: isArtifactAlert ? undefined : direction,
       isArtifact: isArtifactAlert,
-      artifactAnalysis: artifactAnalysis
-    };
-
-    setAlerts(prev => [newAlert, ...prev].slice(0, 20)); // Keep last 20 alerts, newest at top
-
-    if (!isArtifactAlert && severity === "critical") {
-      setActiveAlertCount(c => c + 1);
-    }
-    console.log(`[ALERT] ${finalSeverity.toUpperCase()} transition for ${patient.name} (${patient.id}): ${vitalKey} ${val}`);
+      artifactAnalysis: isArtifactAlert ? artifactAnalysis : undefined
+    });
   };
 
-  // === PATIENT VITALS DYNAMIC SIMULATION ENGINE ===
+  // === PATIENT VITALS SIMULATION ENGINE ===
+  // Vitals follow a mean-reverting random walk around each patient's baseline, so the ward
+  // stays clinically plausible indefinitely. Acute episodes temporarily move a patient's
+  // set-point towards shock values and then recover. Values are rounded like real monitors.
+  const SIM_TICK_MS = 3000;
+  const EPISODE_TARGET = (base: Vitals): Vitals => ({
+    spo2: 86,
+    heartRate: 128,
+    systolic: 78,
+    diastolic: 48,
+    temperature: Math.min(39.2, base.temperature + 1.0),
+    respiratoryRate: 28
+  });
+
   useEffect(() => {
     if (!dashboardVisible) return;
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const jitter = (amp: number) => (Math.random() * 2 - 1) * amp;
+    const ewsScore = (v: Vitals) =>
+      (Object.keys(VITAL_CLASSIFIERS) as VitalKey[]).reduce((acc, k) => {
+        const st = VITAL_CLASSIFIERS[k](v[k]);
+        return acc + (st === "critical" ? 3 : st === "warning" ? 1 : 0);
+      }, 0);
+
     const interval = setInterval(() => {
-      setPatients(prevPatients => {
-        return prevPatients.map(pt => {
-          // Dynamic vital adjustments based on trend and small fluctuations
-          const f = pt.trend === "deteriorating" ? -1.1 : pt.trend === "improving" ? 0.8 : 0;
-          
-          // Random deltas
-          let spo2Delta = Math.random() > 0.5 ? 1 : Math.random() < 0.3 ? -1 : 0;
-          // Apply negative trend effect
-          if (f < 0 && Math.random() > 0.4) spo2Delta -= 1;
-          if (f > 0 && Math.random() > 0.6) spo2Delta += 1;
-          
-          let hrDelta = Math.floor(Math.random() * 5) - 2; // -2 to +2
-          if (f < 0) hrDelta += 1.5;
-          if (f > 0) hrDelta -= 1;
+      const now = Date.now();
+      setPatients(prevPatients =>
+        prevPatients.map(pt => {
+          const baseline = pt.baseline || pt.vitals;
+          let episode = pt.episode || null;
+          if (episode && now >= episode.recoverAt) episode = null; // recovery phase begins
+          const target = episode ? episode.target : baseline;
+          const pull = episode ? 0.3 : 0.12; // faster onset during an acute episode
+          const noisy = pt.isNoiseDetected ? 2 : 1;
 
-          let bpDelta = Math.floor(Math.random() * 7) - 3; // -3 to +3
-          if (f < 0) bpDelta -= 2;
-          if (f > 0) bpDelta += 1.5;
+          const step = (cur: number, tgt: number, amp: number) => cur + (tgt - cur) * pull + jitter(amp * noisy);
+          const nextSpO2 = Math.round(clamp(step(pt.vitals.spo2, target.spo2, 0.8), 70, 100));
+          const nextHR = Math.round(clamp(step(pt.vitals.heartRate, target.heartRate, 2.5), 35, 180));
+          const nextSystolic = Math.round(clamp(step(pt.vitals.systolic, target.systolic, 3), 60, 220));
+          const nextDiastolic = Math.round(clamp(step(pt.vitals.diastolic, target.diastolic, 2), 35, 130));
+          const nextTemp = Number(clamp(step(pt.vitals.temperature, target.temperature, 0.05), 34.5, 41.5).toFixed(1));
+          const nextRR = Math.round(clamp(step(pt.vitals.respiratoryRate, target.respiratoryRate, 0.8), 6, 45));
 
-          let tempDelta = (Math.random() * 0.2) - 0.1; // -0.1 to +0.1
-          if (f < 0 && Math.random() > 0.5) tempDelta += 0.1;
-
-          let rrDelta = Math.random() > 0.5 ? 1 : Math.random() < 0.5 ? -1 : 0;
-          if (f < 0 && Math.random() > 0.4) rrDelta += 1;
-          
-          // Calculate new values inside clinical physiological limits
-          const nextSpO2 = Math.max(78, Math.min(100, pt.vitals.spo2 + spo2Delta));
-          const nextHR = Math.max(40, Math.min(160, pt.vitals.heartRate + hrDelta));
-          const nextSystolic = Math.max(75, Math.min(210, pt.vitals.systolic + bpDelta));
-          const nextDiastolic = Math.max(45, Math.min(125, Math.floor(nextSystolic * 0.62))); // proportionate diastolic
-          const nextTemp = Number(Math.max(34.8, Math.min(41.0, pt.vitals.temperature + tempDelta)).toFixed(1));
-          const nextRR = Math.max(7, Math.min(38, pt.vitals.respiratoryRate + rrDelta));
-
-          // Keep historical records up to 20 for Sparklines
-          const updateHistory = (list: number[], val: number) => {
-            return [...list.slice(1), val];
-          };
-
+          const updateHistory = (list: number[], val: number) => [...list.slice(1), val];
           const nextHistory = {
             spo2: updateHistory(pt.history.spo2, nextSpO2),
             heartRate: updateHistory(pt.history.heartRate, nextHR),
@@ -1300,397 +1231,185 @@ export default function App() {
             respiratoryRate: updateHistory(pt.history.respiratoryRate, nextRR)
           };
 
-          const nextVitals = {
+          const nextVitals: Vitals = {
             spo2: nextSpO2,
             heartRate: nextHR,
             systolic: nextSystolic,
-            diastolic: nextDiastolic,
+            diastolic: Math.min(nextDiastolic, nextSystolic - 15),
             temperature: nextTemp,
             respiratoryRate: nextRR
           };
 
-          // Run AI False Alarm analysis
-          const fAlarm = analyzeFalseAlarm(
-            nextVitals,
-            nextHistory,
-            pt.isNoiseDetected,
-            pt.noiseReason,
-            pt.artifactPreset
-          );
+          // Trend from the change in early-warning score over the last ~18 seconds.
+          const scoreAt = (i: number) =>
+            ewsScore({
+              spo2: nextHistory.spo2[i],
+              heartRate: nextHistory.heartRate[i],
+              systolic: nextHistory.systolic[i],
+              diastolic: 0,
+              temperature: nextHistory.temperature[i],
+              respiratoryRate: nextHistory.respiratoryRate[i]
+            });
+          const n = nextHistory.spo2.length;
+          const recent = (scoreAt(n - 1) + scoreAt(n - 2) + scoreAt(n - 3)) / 3;
+          const earlier = (scoreAt(n - 6) + scoreAt(n - 7) + scoreAt(n - 8)) / 3;
+          const delta = recent - earlier;
+          const trend: Patient["trend"] = episode
+            ? "deteriorating"
+            : delta >= 1.5
+              ? "deteriorating"
+              : delta <= -1.5
+                ? "improving"
+                : pt.trend === "deteriorating" && delta > -0.5
+                  ? "deteriorating"
+                  : pt.trend === "improving" && delta < 0.5
+                    ? "improving"
+                    : "stable";
 
-          // Run checks for alert triggers
-          const checkAndAlert = (val: number, getStatFn: (v: number) => StatusInfo, name: string, unit: string) => {
-            const stat = getStatFn(val);
-            if (stat.status === "critical") {
-              triggerAlert({ ...pt, vitals: nextVitals, history: nextHistory, lastArtifactAnalysis: fAlarm }, name, val, "critical", unit);
-            } else if (stat.status === "warning") {
-              triggerAlert({ ...pt, vitals: nextVitals, history: nextHistory, lastArtifactAnalysis: fAlarm }, name, val, "warning", unit);
-            }
-          };
+          const fAlarm = analyzeFalseAlarm(nextVitals, nextHistory, pt.isNoiseDetected, pt.noiseReason, pt.artifactPreset);
 
-          checkAndAlert(nextSpO2, getSpO2Status, "spo2", "%");
-          checkAndAlert(nextHR, getHeartRateStatus, "hr", "bpm");
-          checkAndAlert(nextSystolic, getSystolicStatus, "bp_sys", "mmHg");
-          checkAndAlert(nextTemp, getTemperatureStatus, "temp", "°C");
-          checkAndAlert(nextRR, getRespiratoryRateStatus, "rr", "/min");
-
-          const isCrit = nextSpO2 <= 88 || (nextHR > 120 && nextSpO2 <= 92);
-          const isHgh = nextSpO2 < 93 || nextHR > 110;
-          const computedTTC = isCrit 
-            ? Math.max(4, Math.min(28, Math.floor((nextSpO2 - 70) * 1.3))) 
-            : isHgh 
-              ? 45 + Math.floor((nextSpO2 - 80) * 3) 
-              : -1;
+          const risk = overallRisk(nextVitals);
+          const timeToCrash =
+            risk === "Critical"
+              ? Math.max(4, Math.min(28, Math.round((nextSpO2 - 70) * 1.3)))
+              : risk === "High" && trend === "deteriorating"
+                ? Math.max(30, Math.min(120, 45 + (nextSpO2 - 85) * 3))
+                : -1;
 
           return {
             ...pt,
+            baseline,
+            episode,
             vitals: nextVitals,
             history: nextHistory,
-            timeToCrash: computedTTC,
+            trend,
+            timeToCrash,
             lastArtifactAnalysis: fAlarm
           };
-        });
-      });
-    }, 3000);
+        })
+      );
+    }, SIM_TICK_MS);
 
     return () => clearInterval(interval);
   }, [dashboardVisible]);
 
-  // === PERIODIC CRITICAL PATIENT SHOCK TRANSITION EVENT GENERATOR (~30 seconds) ===
+  // === PERIODIC ACUTE EPISODE GENERATOR (~every 45 s, at most 2 at a time) ===
   useEffect(() => {
     if (!dashboardVisible) return;
-    const crashInterval = setInterval(() => {
+    const episodeInterval = setInterval(() => {
       setPatients(prevPatients => {
-        // Find a stable patient dynamically to induce a high alert transition
-        const stableCandidates = prevPatients.filter(p => {
-          const risk = getPatientOverallRisk(p);
-          return risk === "Low" || risk === "Moderate";
+        const now = Date.now();
+        const active = prevPatients.filter(p => p.episode && p.episode.recoverAt > now).length;
+        if (active >= 2) return prevPatients;
+        const candidates = prevPatients.filter(p => {
+          const r = getPatientOverallRisk(p);
+          return !p.episode && (r === "Low" || r === "Moderate");
         });
-        
-        if (stableCandidates.length === 0) return prevPatients;
-        const target = stableCandidates[Math.floor(Math.random() * stableCandidates.length)];
-
-        console.log(`[SYSTEM CRIT] Inducing acute clinical critical event on: ${target.name} (${target.id})`);
-
-        return prevPatients.map(p => {
-          if (p.id !== target.id) return p;
-
-          // Push vitals into critical ranges
-          const shockedSpO2 = 87; // Critical respirator drop
-          const shockedHR = 126; // Severe tachycardic flutter
-          const shockedSystolic = 76; // Profound hypotensive vascular collapse
-          const shockedDiastolic = 48;
-          const shockedRR = 27; // Accessory tachypneic respiration
-
-          // Trigger state changes
-          setTimeout(() => {
-            triggerAlert(p, "spo2", shockedSpO2, "critical", "%");
-            triggerAlert(p, "hr", shockedHR, "critical", "bpm");
-          }, 100);
-
-          // Force automatic AI assessment on this newly affected patient
-          autoExecuteAIAssess(target.id, {
-            spo2: shockedSpO2,
-            heartRate: shockedHR,
-            systolic: shockedSystolic,
-            diastolic: shockedDiastolic,
-            temperature: p.vitals.temperature,
-            respiratoryRate: shockedRR
-          });
-
-          return {
-            ...p,
-            trend: "deteriorating",
-            vitals: {
-              spo2: shockedSpO2,
-              heartRate: shockedHR,
-              systolic: shockedSystolic,
-              diastolic: shockedDiastolic,
-              temperature: p.vitals.temperature,
-              respiratoryRate: shockedRR
-            }
-          };
-        });
+        if (candidates.length === 0) return prevPatients;
+        const target = candidates[Math.floor(Math.random() * candidates.length)];
+        const durationMs = 60000 + Math.floor(Math.random() * 45000);
+        return prevPatients.map(p =>
+          p.id !== target.id
+            ? p
+            : {
+                ...p,
+                baseline: p.baseline || p.vitals,
+                episode: { startedAt: now, recoverAt: now + durationMs, target: EPISODE_TARGET(p.baseline || p.vitals) }
+              }
+        );
       });
-    }, 32000);
-
-    return () => clearInterval(crashInterval);
+    }, 45000);
+    return () => clearInterval(episodeInterval);
   }, [dashboardVisible]);
 
-  // === AUTO EXECUTE AI CLINICAL TRIAGE ASSESS ON SEVERE EVENT ===
-  const autoExecuteAIAssess = async (ptId: string, customVitals: Vitals) => {
-    setLoadingAssessments(prev => ({ ...prev, [ptId]: true }));
-    
-    const targetPatient = patients.find(p => p.id === ptId);
-    if (!targetPatient) return;
-
-    // Create prompt with latest critical values
-    const payloadPrompt = `You are a senior full-stack healthcare AI clinical supervisor. Analyze the bedside patient telemetry snapshot below:
-    Patient Name: ${targetPatient.name}
-    Age: ${targetPatient.age}
-    Ward: ${targetPatient.ward}
-    Primary Admission Diagnoses: ${targetPatient.admissionReason}
-    Bedside Telemetry Data:
-    - Oxygen Saturation (SpO2): ${customVitals.spo2}%
-    - Pulse (Heart Rate): ${customVitals.heartRate} bpm
-    - Systemic Blood Pressure: ${customVitals.systolic}/${customVitals.diastolic} mmHg
-    - Core Physical Temperature: ${customVitals.temperature} °C
-    - Respiratory Cycle Rate: ${customVitals.respiratoryRate} bpm
-
-    Classify the patient status and deliver immediate response guidance. You MUST respond ONLY in valid JSON format containing these exact properties without outer commentary, markdown codeblock wrapping is fine:
-    {
-      "risk": "Critical", // "Critical" | "High" | "Moderate" | "Low"
-      "assessment": "Detailed clinical diagnostic triage statement. Under 2 sentences maximum.",
-      "interventions": [
-        "First primary urgent action...",
-        "Second targeted clinical action...",
-        "Third bedside supportive action..."
-      ]
-    }`;
-
-    try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          max_tokens: 1000,
-          messages: [{ role: "user", content: payloadPrompt }]
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`Anthropic endpoint returned HTTP ${response.status}`);
+  // === TRANSITION-BASED ALARMS ===
+  // An alert fires when a vital moves into a worse band (normal -> warning -> critical).
+  // The band only resets after the vital has been normal for 5 consecutive readings,
+  // which prevents alarm flapping around a threshold.
+  const alarmBandRef = useRef<Record<string, { level: VitalStatus; normalStreak: number }>>({});
+  const prevRiskRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    if (!dashboardVisible) return;
+    const SEVERITY_RANK: Record<VitalStatus, number> = { normal: 0, warning: 1, critical: 2 };
+    const ALERT_KEYS: { key: VitalKey; short: string; unit: string }[] = [
+      { key: "spo2", short: "spo2", unit: "%" },
+      { key: "heartRate", short: "hr", unit: "bpm" },
+      { key: "systolic", short: "bp_sys", unit: "mmHg" },
+      { key: "temperature", short: "temp", unit: "°C" },
+      { key: "respiratoryRate", short: "rr", unit: "/min" }
+    ];
+    for (const pt of patients) {
+      for (const { key, short, unit } of ALERT_KEYS) {
+        const bandKey = `${pt.id}-${key}`;
+        const status = VITAL_CLASSIFIERS[key](pt.vitals[key]);
+        const band = alarmBandRef.current[bandKey] || { level: "normal" as VitalStatus, normalStreak: 0 };
+        if (SEVERITY_RANK[status] > SEVERITY_RANK[band.level]) {
+          triggerAlert(pt, short, pt.vitals[key], status === "critical" ? "critical" : "warning", unit);
+          band.level = status;
+          band.normalStreak = 0;
+        } else if (status === "normal") {
+          band.normalStreak += 1;
+          if (band.normalStreak >= 5) band.level = "normal";
+        } else {
+          band.normalStreak = 0;
+        }
+        alarmBandRef.current[bandKey] = band;
       }
 
-      const data = await response.json();
-      const text = data.content[0].text;
-      const parsed = cleanAndParseJSON(text);
+      // Automatically request a bedside assessment when a patient first becomes Critical.
+      const risk = getPatientOverallRisk(pt);
+      if (risk === "Critical" && prevRiskRef.current[pt.id] && prevRiskRef.current[pt.id] !== "Critical") {
+        void runAssessment(pt.id);
+      }
+      prevRiskRef.current[pt.id] = risk;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [patients, dashboardVisible]);
 
-      setPatients(prev => prev.map(p => {
-        if (p.id !== ptId) return p;
-        return {
-          ...p,
-          lastAIAssessment: {
-            risk: parsed.risk || getPatientOverallRisk(p),
-            assessment: parsed.assessment || "Clinical assessment completed successfully.",
-            interventions: parsed.interventions || [],
-            timestamp: new Date().toLocaleTimeString("en-US", { hour12: false })
-          }
-        };
-      }));
+  // === BEDSIDE ASSESSMENT (AI on the server when configured, rules engine otherwise) ===
+  const runAssessment = async (ptId: string) => {
+    const target = patientsRef.current.find(p => p.id === ptId);
+    if (!target) return;
+    setLoadingAssessments(prev => ({ ...prev, [ptId]: true }));
+    try {
+      const result = await assessPatient(target);
+      setPatients(prev =>
+        prev.map(p =>
+          p.id !== ptId
+            ? p
+            : {
+                ...p,
+                lastAIAssessment: {
+                  risk: result.risk,
+                  assessment: result.assessment,
+                  interventions: result.interventions,
+                  timestamp: new Date().toLocaleTimeString("en-US", { hour12: false }),
+                  source: result.source
+                }
+              }
+        )
+      );
     } catch (e) {
-      console.warn(`[API AI WARN] Direct Anthropic API failed or rate-limited. Activating high-fidelity clinical model fallback for patient ${ptId}.`);
-      // High-Fidelity local synthesis matching model specs
-      const localResult = generateBackupAssessment({ 
-        ...targetPatient, 
-        vitals: customVitals 
-      });
-      setPatients(prev => prev.map(p => {
-        if (p.id !== ptId) return p;
-        return {
-          ...p,
-          lastAIAssessment: localResult
-        };
-      }));
+      console.warn("[assessment] falling back to the in-browser rules engine", e);
+      setPatients(prev => prev.map(p => (p.id !== ptId ? p : { ...p, lastAIAssessment: generateBackupAssessment(p) })));
     } finally {
       setLoadingAssessments(prev => ({ ...prev, [ptId]: false }));
     }
   };
 
-  // === AI BEDSIDE ASSESSMENT MANUALLY TRIGGERED ===
-  const handleAIAssess = async (ptId: string) => {
-    setLoadingAssessments(prev => ({ ...prev, [ptId]: true }));
-    const p = patients.find(patient => patient.id === ptId);
-    if (!p) return;
-
-    const payloadPrompt = `You are a senior full-stack healthcare AI clinical supervisor. Analyze the bedside patient telemetry snapshot below:
-    Patient Name: ${p.name}
-    Age: ${p.age}
-    Ward: ${p.ward}
-    Primary Admission Diagnoses: ${p.admissionReason}
-    Bedside Telemetry Data:
-    - Oxygen Saturation (SpO2): ${p.vitals.spo2}%
-    - Pulse (Heart Rate): ${p.vitals.heartRate} bpm
-    - Systemic Blood Pressure: ${p.vitals.systolic}/${p.vitals.diastolic} mmHg
-    - Core Physical Temperature: ${p.vitals.temperature} °C
-    - Respiratory Cycle Rate: ${p.vitals.respiratoryRate} bpm
-
-    Classify the patient status and deliver immediate response guidance. You MUST respond ONLY in valid JSON format containing these exact properties without outer commentary:
-    {
-      "risk": "Critical", // "Critical" | "High" | "Moderate" | "Low"
-      "assessment": "Detailed clinical diagnostic triage statement. Under 2 sentences maximum.",
-      "interventions": [
-        "First primary urgent action...",
-        "Second targeted clinical action...",
-        "Third bedside supportive action..."
-      ]
-    }`;
-
-    try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          max_tokens: 1000,
-          messages: [{ role: "user", content: payloadPrompt }]
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`Endpoint returned status ${response.status}`);
-      }
-
-      const data = await response.json();
-      const text = data.content[0].text;
-      const parsed = cleanAndParseJSON(text);
-
-      setPatients(prev => prev.map(item => {
-        if (item.id !== ptId) return item;
-        return {
-          ...item,
-          lastAIAssessment: {
-            risk: parsed.risk || getPatientOverallRisk(item),
-            assessment: parsed.assessment || "Bedside clinical examination processed.",
-            interventions: parsed.interventions || ["Check vitals immediately", "Review lines", "Awaiting consult"],
-            timestamp: new Date().toLocaleTimeString("en-US", { hour12: false })
-          }
-        };
-      }));
-    } catch (e) {
-      console.warn(`[CLIENT AI WARN] Manual Anthropic assess failed. Using built-in clinic lookup:`, e);
-      const localResult = generateBackupAssessment(p);
-      setPatients(prev => prev.map(item => {
-        if (item.id !== ptId) return item;
-        return {
-          ...item,
-          lastAIAssessment: localResult
-        };
-      }));
-    } finally {
-      setLoadingAssessments(prev => ({ ...prev, [ptId]: false }));
-    }
+  const handleAIAssess = (ptId: string) => {
+    void runAssessment(ptId);
   };
 
   // === AI SHIFT SUMMARY TRIGGER ===
+  const [shiftSummarySource, setShiftSummarySource] = useState<ResultSource | null>(null);
   const handleShiftSummary = async () => {
     setIsShiftSummaryOpen(true);
     setShiftSummary({ loading: true, content: null });
-
-    const snapshotData = patients.map(p => ({
-      id: p.id,
-      name: p.name,
-      age: p.age,
-      ward: p.ward,
-      vitals: p.vitals,
-      trend: p.trend,
-      risk: getPatientOverallRisk(p),
-      lastAssess: p.lastAIAssessment ? p.lastAIAssessment.assessment : "No recent assessment"
-    }));
-
-    const shiftPrompt = `You are a senior ICU nurse AI assistant. Given the following patient data from a hospital ward, produce a structured shift handover summary.
-    ${JSON.stringify(snapshotData, null, 2)}
-    
-    Include:
-    (1) Priority patient order with clinical justification.
-    (2) Key clinical concerns for each critical/high-risk patient.
-    (3) Recommended staffing focus for the next 2 hours.
-    (4) Any patients showing deteriorating trends to watch carefully.
-    
-    Be compact, concise, and clinically rigorous. Use rich markdown layout with bold clinical terms.`;
-
-    try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          max_tokens: 1000,
-          messages: [{ role: "user", content: shiftPrompt }]
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`Anthropic endpoint returned HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
-      setShiftSummary({ loading: false, content: data.content[0].text });
-    } catch (e) {
-      console.warn(`[API WARD SUMMARY EXCEPTION] Falling back to pre-compiled structured clinic overview:`, e);
-      
-      // Dynamic local handover synthesis based on real live data
-      const criticalPatients = patients.filter(p => getPatientOverallRisk(p) === "Critical" || getPatientOverallRisk(p) === "High");
-      const deterioratingPatients = patients.filter(p => p.trend === "deteriorating");
-
-      const localSummary = `### **CARESYNC AI — AUTOMATED CLINICAL HANDOVER SUMMARY**
-**Shift hand-off generated at:** ${new Date().toLocaleDateString("en-US")} ${new Date().toLocaleTimeString("en-US", { hour12: false })}
-
----
-
-### **1. CLINICAL PRIORITY ALERTS & TRIAGE ROUTING**
-${criticalPatients.length > 0 
-  ? criticalPatients.map((p, index) => {
-      const risk = getPatientOverallRisk(p);
-      return `* **[PRIORITY ${index + 1}] ${p.name} (${p.id}) — WARD: ${p.ward} — risk: ${risk.toUpperCase()}**
-  * *Clinical Justification:* Presenting with active physiological desaturation or cardiac rate instability overlying diagnoses.
-  * *Bedside Parameters:* SpO2 ${p.vitals.spo2}%, HR ${p.vitals.heartRate} bpm, SBP ${p.vitals.systolic} mmHg.`;
-    }).join("\n")
-  : "* **No patients currently in immediate Critical or High clinical alert.** Continuous monitoring recommended for moderate cohorts."
-}
-
----
-
-### **2. KEY BEDSIDE CONCERNS BY SECTOR**
-${patients.map(p => {
-  const risk = getPatientOverallRisk(p);
-  if (risk === "Critical" || risk === "High") {
-    return `* **${p.name} (${p.id})**: Primary threat identified as hemodynamical decompensation or airway compromise. Check vasoactive lines and titrate oxygen metrics immediately to stabilize cardiovascular baseline.`;
-  }
-  return null;
-}).filter(Boolean).join("\n")}
-
-* **General Sector Protection:** Stable convalescents present with normal systemic indexes. Review fluid balance and wean oxygen thresholds where tolerated.
-
----
-
-### **3. NEURO-CARDIOVASCULAR STAFFING ALLOCATION MODEL (NEXT 2 HOURS)**
-* **Red-Zone Assigns:** Recommend placing 1:1 dedicated Critical Care Nursing support on **${criticalPatients.map(p => p.name).join(", ") || "none"}** to track hemodynamic variations.
-* **Secondary Cover:** Allocate float BSN care to step down supportive units of CCU & general sectors for continuous physical and sensory watches.
-* **Specialist Triggers:** Request clinical cardiology consult assessment round within the hour for post-stent telemetry metrics review.
-
----
-
-### **4. DETERIORATING METRICS WATCH-FEED**
-${deterioratingPatients.length > 0
-  ? deterioratingPatients.map(p => `* **${p.name} (${p.id}) — WARD: ${p.ward}**: Displays consistent negative trajectory in vital parameters despite therapeutic baselines. Target for pre-emptive evaluation code before shift completion.`).join("\n")
-  : "* **No active patients currently demonstrate acute downward physiological trajectories.** Keep general safety telemetry alive."
-}
-`;
-
-      setShiftSummary({ loading: false, content: localSummary });
-    }
-  };
-
-  // Helper function to extract and sanitize JSON
-  const cleanAndParseJSON = (str: string) => {
-    try {
-      let cleaned = str.trim();
-      // Remove possible markdown wrappers
-      if (cleaned.startsWith("```json")) {
-        cleaned = cleaned.substring(7);
-      } else if (cleaned.startsWith("```")) {
-        cleaned = cleaned.substring(3);
-      }
-      if (cleaned.endsWith("```")) {
-        cleaned = cleaned.substring(0, cleaned.length - 3);
-      }
-      return JSON.parse(cleaned.trim());
-    } catch (e) {
-      console.error("JSON parsing critical failure, falling back to clean text parser", e);
-      return {};
-    }
+    setShiftSummarySource(null);
+    const { content, source } = await generateShiftSummary(patientsRef.current);
+    setShiftSummary({ loading: false, content });
+    setShiftSummarySource(source);
   };
 
   // === AUXILIARY HANDLERS ===
@@ -1699,88 +1418,104 @@ ${deterioratingPatients.length > 0
     console.log(`[STAFFING] Assigned nurse ${nurse} to patient ${patientId}`);
   };
 
-  const toggleDoctorFlag = (patientId: string) => {
-    setFlaggedForDoctors(prev => ({ ...prev, [patientId]: !prev[patientId] }));
-    console.log(`[CLINICAL STAFF] Toggled doctor urgent flag for ${patientId}`);
+  const focusPatientCard = (patientId: string) => {
+    const pt = patientsRef.current.find(p => p.id === patientId);
+    if (pt && selectedWard !== "All" && pt.ward !== selectedWard) setSelectedWard("All");
+    setSeverityFilter("All");
+    setSelectedPatientId(patientId);
+    setActiveTab("grid");
+    setTimeout(() => {
+      document.getElementById(`patient-card-${patientId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 150);
   };
 
-  // === INJECT CARESYNC SEEDED NODE TO ACTIVE BEDSIDE INTERFACE ===
-  const handleCaresyncInject = (row: CareSyncRow | null) => {
-    if (!row) return;
-    setCsInjectionProgress(`Tuning telemetry node ${row.Patient_ID} flow to Bedside ${csSelectedBedId}...`);
-    
-    setTimeout(() => {
-      setPatients(prev => {
-        return prev.map(p => {
-          if (p.id !== csSelectedBedId) return p;
-
-          let trend: "stable" | "improving" | "deteriorating" = "stable";
-          if (row.Clinical_Condition_Profile.includes("Shock") || row.Clinical_Condition_Profile.includes("Respiratory") || row.Clinical_Condition_Profile.includes("Hypoxia")) {
-            trend = "deteriorating";
-          }
-
-          const reason = `[CARESYNC EXP POOL ID ${row.Patient_ID}] Injected simulation trace under active ward monitor. Profile: ${row.Clinical_Condition_Profile}. Recorded Symptoms: ${row.Reported_Symptoms}. Base Seed: ${csRandomSeed}.`;
-
-          const fillHistory = (val: number, spread: number = 3) => {
-            const arr = [];
-            for (let k = 0; k < 20; k++) {
-              arr.push(Math.round(val + (Math.sin(k) * spread)));
-            }
-            return arr;
-          };
-
-          // Auto-trigger alerts on injection arrival
-          setTimeout(() => {
-            const checkAndAlert = (val: number, getStatFn: (v: number) => StatusInfo, name: string, unit: string) => {
-              const stat = getStatFn(val);
-              if (stat.status === "critical") {
-                triggerAlert(p, name, val, "critical", unit);
-              } else if (stat.status === "warning") {
-                triggerAlert(p, name, val, "warning", unit);
-              }
-            };
-            checkAndAlert(row.SpO2_Percentage, getSpO2Status, "spo2", "%");
-            checkAndAlert(row.Heart_Rate_BPM, getHeartRateStatus, "hr", "bpm");
-            checkAndAlert(row.Systolic_BP_mmHg, getSystolicStatus, "bp_sys", "mmHg");
-            checkAndAlert(row.Respiratory_Rate_BPM, getRespiratoryRateStatus, "rr", "/min");
-          }, 400);
-
-          return {
-            ...p,
-            name: `${p.name.split(" (Sim:")[0]} (Sim: ${row.Patient_ID})`,
-            admissionReason: reason,
-            vitals: {
-              spo2: Math.round(row.SpO2_Percentage),
-              heartRate: row.Heart_Rate_BPM,
-              systolic: row.Systolic_BP_mmHg,
-              diastolic: Math.floor(row.Systolic_BP_mmHg * 0.62),
-              temperature: row.Body_Temperature_C,
-              respiratoryRate: row.Respiratory_Rate_BPM
-            },
-            history: {
-              spo2: fillHistory(row.SpO2_Percentage, 1),
-              heartRate: fillHistory(row.Heart_Rate_BPM, 4),
-              systolic: fillHistory(row.Systolic_BP_mmHg, 6),
-              temperature: fillHistory(row.Body_Temperature_C, 0.2),
-              respiratoryRate: fillHistory(row.Respiratory_Rate_BPM, 2)
-            },
-            trend,
-            isNoiseDetected: row.Sensor_Artifact_Flag === 1,
-            noiseReason: row.Sensor_Artifact_Flag === 1 
-              ? "Technical movement artifact: high shivering signals detected by CareSync locator." 
-              : "Verifying clear signal locking parameters in loop.",
-            disease: row.Clinical_Condition_Profile.split(" ")[0],
-            fever: row.Body_Temperature_C >= 38.0 ? "Yes" : "No",
-            cough: row.Clinical_Condition_Profile.includes("Respiratory") || row.Clinical_Condition_Profile.includes("Hypoxia") ? "Yes" : "No",
-            fatigue: row.Clinical_Condition_Profile.includes("Shock") || row.Clinical_Condition_Profile.includes("Distress") ? "Yes" : "No",
-            difficultyBreathing: row.SpO2_Percentage < 93 ? "Yes" : "No",
-            lastAIAssessment: null // reset so the clinician re-triggers senior AI analysis block
-          };
-        });
+  const toggleDoctorFlag = (patientId: string) => {
+    const pt = patientsRef.current.find(p => p.id === patientId);
+    const alreadyFlagged = Boolean(flaggedForDoctors[patientId]);
+    const now = new Date();
+    setFlaggedForDoctors(prev => {
+      const next = { ...prev };
+      if (alreadyFlagged) delete next[patientId];
+      else next[patientId] = now.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" });
+      return next;
+    });
+    if (!alreadyFlagged && pt) {
+      pushAlert({
+        id: newAlertId("MD"),
+        timestamp: now.toLocaleTimeString("en-US", { hour12: false }),
+        timestampStr: now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        patientId: pt.id,
+        patientName: pt.name,
+        ward: pt.ward,
+        vitalName: "DOCTOR REVIEW REQUESTED",
+        value: `by ${username || "clinician"}`,
+        severity: "warning",
+        isArtifact: false
       });
+    }
+  };
 
-      setCsInjectionProgress(null);
-    }, 1000);
+
+  // === INJECT CARESYNC SEEDED NODE TO ACTIVE BEDSIDE INTERFACE ===
+  const handleCaresyncInject = (row: CareSyncRow, targetBedId: string, seed: number) => {
+    setPatients(prev => {
+      return prev.map(p => {
+        if (p.id !== targetBedId) return p;
+
+        let trend: "stable" | "improving" | "deteriorating" = "stable";
+        if (row.Clinical_Condition_Profile.includes("Shock") || row.Clinical_Condition_Profile.includes("Respiratory") || row.Clinical_Condition_Profile.includes("Hypoxia")) {
+          trend = "deteriorating";
+        }
+
+        const reason = `[CARESYNC EXP POOL ID ${row.Patient_ID}] Injected simulation trace under active ward monitor. Profile: ${row.Clinical_Condition_Profile}. Recorded Symptoms: ${row.Reported_Symptoms}. Base Seed: ${seed}.`;
+
+        const fillHistory = (val: number, spread: number = 3, decimals: number = 0, max: number = Infinity) => {
+          const factor = Math.pow(10, decimals);
+          const arr: number[] = [];
+          for (let k = 0; k < 20; k++) {
+            arr.push(Math.min(max, Math.round((val + Math.sin(k) * spread) * factor) / factor));
+          }
+          return arr;
+        };
+
+        // Alerts for the injected values are raised by the transition-based alarm effect.
+        const injectedVitals: Vitals = {
+          spo2: Math.round(row.SpO2_Percentage),
+          heartRate: Math.round(row.Heart_Rate_BPM),
+          systolic: Math.round(row.Systolic_BP_mmHg),
+          diastolic: Math.round(row.Systolic_BP_mmHg * 0.62),
+          temperature: Number(row.Body_Temperature_C.toFixed(1)),
+          respiratoryRate: Math.round(row.Respiratory_Rate_BPM)
+        };
+
+        return {
+          ...p,
+          name: `${p.name.split(" (Sim:")[0]} (Sim: ${row.Patient_ID})`,
+          admissionReason: reason,
+          vitals: injectedVitals,
+          baseline: injectedVitals,
+          episode: null,
+          history: {
+            spo2: fillHistory(row.SpO2_Percentage, 1, 0, 100),
+            heartRate: fillHistory(row.Heart_Rate_BPM, 4),
+            systolic: fillHistory(row.Systolic_BP_mmHg, 6),
+            temperature: fillHistory(row.Body_Temperature_C, 0.2, 1),
+            respiratoryRate: fillHistory(row.Respiratory_Rate_BPM, 2)
+          },
+          trend,
+          isNoiseDetected: row.Sensor_Artifact_Flag === 1,
+          noiseReason: row.Sensor_Artifact_Flag === 1 
+            ? "Technical movement artifact: high shivering signals detected by CareSync locator." 
+            : "Verifying clear signal locking parameters in loop.",
+          disease: row.Clinical_Condition_Profile.split(" ")[0],
+          fever: row.Body_Temperature_C >= 38.0 ? "Yes" : "No",
+          cough: row.Clinical_Condition_Profile.includes("Respiratory") || row.Clinical_Condition_Profile.includes("Hypoxia") ? "Yes" : "No",
+          fatigue: row.Clinical_Condition_Profile.includes("Shock") || row.Clinical_Condition_Profile.includes("Distress") ? "Yes" : "No",
+          difficultyBreathing: row.SpO2_Percentage < 93 ? "Yes" : "No",
+          lastAIAssessment: null // reset so the clinician re-triggers senior AI analysis block
+        };
+      });
+    });
   };
 
   // === WARD & SYMPTOM PATIENT SELECTION FILTER ===
@@ -1806,23 +1541,30 @@ ${deterioratingPatients.length > 0
     return true;
   });
 
+  // === WARD-SCOPED SIDEBAR DATA (ranking, alerts and statistics follow the ward filter) ===
+  const wardPatients = selectedWard === "All" ? patients : patients.filter(p => p.ward === selectedWard);
+  const wardPatientIds = new Set(wardPatients.map(p => p.id));
+  const wardAlerts = selectedWard === "All" ? alerts : alerts.filter(a => wardPatientIds.has(a.patientId));
+
   // === PRIORITY ORDERING SORT FOR QUEUE ===
-  const prioritySortedPatients = [...patients].sort((a, b) => {
-    const riskMap = { "Critical": 4, "High": 3, "Moderate": 2, "Low": 1 };
-    const riskDiff = riskMap[getPatientOverallRisk(b)] - riskMap[getPatientOverallRisk(a)];
+  const prioritySortedPatients = [...wardPatients].sort((a, b) => {
+    const riskDiff = RISK_RANK[getPatientOverallRisk(b)] - RISK_RANK[getPatientOverallRisk(a)];
     if (riskDiff !== 0) return riskDiff;
-    return b.id.localeCompare(a.id);
+    // Same band: deteriorating first, then bed order
+    const trendRank = (p: Patient) => (p.trend === "deteriorating" ? 1 : 0);
+    if (trendRank(b) !== trendRank(a)) return trendRank(b) - trendRank(a);
+    return a.id.localeCompare(b.id);
   });
 
   // === STATS PANEL CALCULATOR ===
-  const totalPatients = patients.length;
-  const criticalCount = patients.filter(p => getPatientOverallRisk(p) === "Critical").length;
-  const highCount = patients.filter(p => getPatientOverallRisk(p) === "High").length;
-  const moderateCount = patients.filter(p => getPatientOverallRisk(p) === "Moderate").length;
-  const stableCount = patients.filter(p => getPatientOverallRisk(p) === "Low").length;
+  const totalPatients = wardPatients.length;
+  const criticalCount = wardPatients.filter(p => getPatientOverallRisk(p) === "Critical").length;
+  const highCount = wardPatients.filter(p => getPatientOverallRisk(p) === "High").length;
+  const moderateCount = wardPatients.filter(p => getPatientOverallRisk(p) === "Moderate").length;
+  const stableCount = wardPatients.filter(p => getPatientOverallRisk(p) === "Low").length;
 
-  const averageSpO2 = Math.round(patients.reduce((acc, p) => acc + p.vitals.spo2, 0) / totalPatients);
-  const averageHR = Math.round(patients.reduce((acc, p) => acc + p.vitals.heartRate, 0) / totalPatients);
+  const averageSpO2 = totalPatients ? Math.round(wardPatients.reduce((acc, p) => acc + p.vitals.spo2, 0) / totalPatients) : 0;
+  const averageHR = totalPatients ? Math.round(wardPatients.reduce((acc, p) => acc + p.vitals.heartRate, 0) / totalPatients) : 0;
 
   const twinBedsData = filteredPatients.map((p, index) => {
     const severity = getPatientOverallRisk(p);
@@ -1873,24 +1615,7 @@ ${deterioratingPatients.length > 0
         style={{
           transition: "opacity 500ms cubic-bezier(0.4, 0, 0.2, 1)",
           opacity: introTransitioning ? 0 : 1,
-          pointerEvents: introTransitioning ? "none" : "auto",
-          cursor: isPlaybackBlocked ? "pointer" : "default"
-        }}
-        onClick={async () => {
-          if (videoRef.current) {
-            videoRef.current.muted = false;
-            videoRef.current.volume = 1.0;
-            try {
-              await videoRef.current.play();
-              setIsPlaybackBlocked(false);
-            } catch (err: any) {
-              if (err?.name === "AbortError" || String(err).includes("interrupted")) {
-                console.warn("Playback request was aborted or interrupted gracefully:", err);
-              } else {
-                console.warn("Playback failed even after user interaction:", err);
-              }
-            }
-          }
+          pointerEvents: introTransitioning ? "none" : "auto"
         }}
       >
         <video
@@ -1906,9 +1631,6 @@ ${deterioratingPatients.length > 0
           style={{ width: "100%", height: "100%", display: "block" }}
         >
           <source src="/CareSyncAI-1.mp4" type="video/mp4" />
-          <source src="CareSyncAI-1.mp4" type="video/mp4" />
-          <source src="/CareSyncAI.mp4" type="video/mp4" />
-          <source src="CareSyncAI.mp4" type="video/mp4" />
         </video>
 
         {/* Floating Skip / Enter System Button to bypass or accelerate load */}
@@ -1927,26 +1649,27 @@ ${deterioratingPatients.length > 0
         </div>
 
         {isPlaybackBlocked && (
-          <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center z-10 p-6 backdrop-blur-[4px]">
-            <div className="flex flex-col items-center gap-6 text-center max-w-md animate-fade-in">
-              <div className="h-20 w-20 rounded-full border border-cyan-500/40 flex items-center justify-center bg-slate-950/90 shadow-[0_0_30px_rgba(6,182,212,0.3)] animate-pulse">
-                <Volume2 className="h-9 w-9 text-cyan-400" />
-              </div>
-              <div className="space-y-3">
-                <h3 className="font-mono text-cyan-400 text-xs tracking-[0.25em] uppercase font-bold">CARESYNC CENTRAL AUDIOMETRY</h3>
-                <div className="space-y-1">
-                  <p className="text-white text-base font-bold tracking-wide">
-                    Click Anywhere to Initialize System
-                  </p>
-                  <p className="text-cyan-300/90 text-sm font-medium">
-                    With Full Sound & Audio Monitoring
-                  </p>
-                </div>
-                <p className="text-[10px] text-slate-500 font-mono tracking-wider max-w-[280px] mx-auto uppercase pt-2 border-t border-slate-800">
-                  (Required for ICU telemetry pulse & heartbeat feedback)
-                </p>
-              </div>
-            </div>
+          <div className="absolute bottom-8 left-8 z-[20]">
+            <button
+              type="button"
+              onClick={async e => {
+                e.stopPropagation();
+                const video = videoRef.current;
+                if (!video) return;
+                video.muted = false;
+                video.volume = 1.0;
+                try {
+                  await video.play();
+                  setIsPlaybackBlocked(false);
+                } catch {
+                  video.muted = true;
+                }
+              }}
+              className="flex items-center gap-2 px-4 py-2 border border-cyan-500/30 hover:border-cyan-400 bg-slate-950/70 hover:bg-slate-900 text-cyan-400 hover:text-cyan-300 font-mono text-xs uppercase tracking-wider rounded-lg transition-all duration-300 backdrop-blur-md cursor-pointer"
+            >
+              <Volume2 className="h-4 w-4" />
+              <span>Enable sound</span>
+            </button>
           </div>
         )}
       </div>
@@ -2006,7 +1729,7 @@ ${deterioratingPatients.length > 0
                   <div className="relative h-14 bg-slate-950 rounded border border-slate-900 overflow-hidden flex items-center">
                     <svg className="w-full h-full stroke-cyan-400 bg-slate-950/80" viewBox="0 0 300 60" preserveAspectRatio="none">
                       <path d="M 0 30 Q 15 30 25 30 T 40 30 T 50 10 T 58 50 T 66 30 T 80 30 T 100 30 Q 115 30 125 30 T 140 30 T 150 10 T 158 50 T 166 30 T 180 30 T 200 30 Q 215 30 225 30 T 240 30 T 250 10 T 258 50 T 266 30 T 280 30 T 300 30" fill="none" strokeWidth="1.5" strokeDasharray="600" strokeDashoffset="0">
-                        <animate attributeName="strokeDashoffset" values="600;0" dur="3.5s" repeatCount="indefinite" />
+                        <animate attributeName="stroke-dashoffset" values="600;0" dur="3.5s" repeatCount="indefinite" />
                       </path>
                     </svg>
                     {/* Grid overlay */}
@@ -2022,8 +1745,8 @@ ${deterioratingPatients.length > 0
                   </div>
                   <div className="relative h-14 bg-slate-950 rounded border border-slate-900 overflow-hidden flex items-center">
                     <svg className="w-full h-full stroke-emerald-400 bg-slate-950/80" viewBox="0 0 300 60" preserveAspectRatio="none">
-                      <path d="M 0 30 C 15 15, 20 45, 30 30 C 45 15, 50 45, 60 30 Q 75 15, 80 45, 90 30 C 105 15, 110 45, 120 30 C 135 15, 140 45, 150 30 C 165 15, 170 45, 180 30 C 195 15, 200 45, 210 30 C 225 15, 230 45, 240 30 C 255 15, 260 45, 270 30 C 285 15, 290 45, 300 30" fill="none" strokeWidth="1.5" strokeDasharray="600" strokeDashoffset="0">
-                        <animate attributeName="strokeDashoffset" values="600;0" dur="4.2s" repeatCount="indefinite" />
+                      <path d="M 0 30 C 15 15, 20 45, 30 30 C 45 15, 50 45, 60 30 C 75 15, 80 45, 90 30 C 105 15, 110 45, 120 30 C 135 15, 140 45, 150 30 C 165 15, 170 45, 180 30 C 195 15, 200 45, 210 30 C 225 15, 230 45, 240 30 C 255 15, 260 45, 270 30 C 285 15, 290 45, 300 30" fill="none" strokeWidth="1.5" strokeDasharray="600" strokeDashoffset="0">
+                        <animate attributeName="stroke-dashoffset" values="600;0" dur="4.2s" repeatCount="indefinite" />
                       </path>
                     </svg>
                     {/* Grid overlay */}
@@ -2117,6 +1840,7 @@ ${deterioratingPatients.length > 0
                   <input
                     id="username-field"
                     type="text"
+                    autoComplete="username"
                     required
                     placeholder="clinician@hospital-command.org"
                     className="w-full bg-slate-950/95 text-xs text-white placeholder-slate-600 rounded-lg border border-slate-800 px-3 py-2.5 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/25 focus:outline-none transition duration-150 shadow-inner"
@@ -2136,6 +1860,7 @@ ${deterioratingPatients.length > 0
                   <input
                     id="password-field"
                     type="password"
+                    autoComplete="current-password"
                     required
                     placeholder="••••••••••••••"
                     className="w-full bg-slate-950/95 text-xs text-white placeholder-slate-600 rounded-lg border border-slate-800 px-3 py-2.5 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-500/25 focus:outline-none transition duration-150 shadow-inner"
@@ -2268,7 +1993,9 @@ ${deterioratingPatients.length > 0
           <div className="h-4 w-[1px] bg-white/20 shrink-0" />
           
           <div className="flex items-center gap-1.5 overflow-x-auto select-none pointer-events-none text-[10px] font-mono text-cyan-300">
-            <span className="text-white/60 font-bold uppercase text-[9px] shrink-0">ACTIVE TEAM ({Object.keys(presenceList).length + 1}):</span>
+            <span className="text-white/60 font-bold uppercase text-[9px] shrink-0">
+              ACTIVE TEAM ({Object.keys(presenceList).filter(id => id !== clientId).length + 1}):
+            </span>
             <span className="flex items-center gap-1">
               <span className="px-1.5 py-0.5 rounded bg-[#4DA3FF]/20 text-[#4DA3FF] font-extrabold flex items-center gap-1 text-[8px] animate-pulse">
                 YOU ({username})
@@ -2286,6 +2013,24 @@ ${deterioratingPatients.length > 0
                 </span>
             ))}
           </div>
+          <span
+            className={`text-[8px] font-mono uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+              collabStatus === "live"
+                ? "text-emerald-300 border-emerald-400/30 bg-emerald-500/10"
+                : collabStatus === "local"
+                  ? "text-cyan-200 border-cyan-300/30 bg-cyan-500/10"
+                  : "text-amber-200 border-amber-300/30 bg-amber-500/10"
+            }`}
+            title={
+              collabStatus === "local"
+                ? "No collaboration hub is configured, so presence and shared annotations sync between tabs of this browser only."
+                : collabStatus === "live"
+                  ? "Connected to the collaboration hub."
+                  : "Trying to reach the collaboration hub."
+            }
+          >
+            {collabStatus === "live" ? "Sync: live" : collabStatus === "local" ? "Sync: this browser" : "Sync: reconnecting"}
+          </span>
         </div>
 
         {/* Live clock and alert tracking */}
@@ -2442,7 +2187,8 @@ ${deterioratingPatients.length > 0
       <main className="flex-1 flex flex-col xl:flex-row gap-6 p-6 overflow-y-auto bg-med-bg">
         
         {/* Patient Cards view grid (main canvas area) */}
-        <div className="flex-1 flex flex-col gap-5">
+        <div className="flex-1 flex flex-col gap-5 min-w-0">
+        <Suspense fallback={<TabFallback />}>
           {activeTab === "grid" && (
             <>
               {severityFilter === "Critical" && (
@@ -2479,16 +2225,15 @@ ${deterioratingPatients.length > 0
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-4 gap-4">
             {filteredPatients.map((p) => {
               const overallRisk = getPatientOverallRisk(p);
-              const isFlashing = criticalFlashingIdsRef.current.has(p.id) || overallRisk === "Critical";
-              const isFlagged = flaggedForDoctors[p.id] || false;
-              const assignedNurse = assignedNurses[p.id] || "No nurse assigned";
+              const isFlashing = criticalFlashingIdsRef.current.has(p.id);
+              const flaggedAt = flaggedForDoctors[p.id];
+              const isFlagged = Boolean(flaggedAt);
 
               // Vital specific states
               const spo2Stat = getSpO2Status(p.vitals.spo2);
               const hrStat = getHeartRateStatus(p.vitals.heartRate);
               const bpStat = getSystolicStatus(p.vitals.systolic);
               const rrStat = getRespiratoryRateStatus(p.vitals.respiratoryRate);
-              const tempStat = getTemperatureStatus(p.vitals.temperature);
 
               // Render risk badge colors
               const getRiskBadgeStyles = (risk: string) => {
@@ -2510,8 +2255,10 @@ ${deterioratingPatients.length > 0
                   className={`relative flex flex-col bg-white rounded-2xl border p-4 shadow-[0_4px_20px_rgba(15,45,82,0.08)] hover:shadow-[0_6px_24px_rgba(15,45,82,0.12)] hover:-translate-y-0.5 transition-all duration-300 ${
                     overallRisk === "Critical" 
                       ? "border-med-error border-2 critical-card-glow bg-white" 
-                      : "border-med-primary/10 hover:border-med-primary/25"
-                  }`}
+                      : isFlashing
+                        ? "border-med-warning ring-2 ring-med-warning/40"
+                        : "border-med-primary/10 hover:border-med-primary/25"
+                  } ${selectedPatientId === p.id ? "outline outline-2 outline-offset-2 outline-[#4DA3FF]" : ""}`}
                   id={`patient-card-${p.id}`}
                 >
                   {/* Card head */}
@@ -2529,7 +2276,7 @@ ${deterioratingPatients.length > 0
                         {p.name}
                       </h3>
                       <p className="text-xs text-med-text-sec font-medium">
-                        Age: {p.age} • M
+                        Age: {p.age} • {p.gender === "Female" ? "F" : p.gender === "Male" ? "M" : "—"}
                       </p>
                     </div>
 
@@ -2654,6 +2401,8 @@ ${deterioratingPatients.length > 0
                       <span className="text-[10px] text-med-text-sec uppercase font-bold tracking-wide block mb-1">MD Notification:</span>
                       <button
                         onClick={() => toggleDoctorFlag(p.id)}
+                        aria-pressed={isFlagged}
+                        title={isFlagged ? "Doctor review requested — click to cancel the request" : "Flag this patient for urgent doctor review"}
                         className={`w-full py-1 text-[10px] font-bold rounded border uppercase flex items-center justify-center gap-1 transition-all duration-150 cursor-pointer ${
                           isFlagged 
                             ? "bg-med-error/20 text-med-error border-med-error/55 hover:bg-med-error/30" 
@@ -2661,7 +2410,7 @@ ${deterioratingPatients.length > 0
                         }`}
                       >
                         <Stethoscope className="h-3 w-3" />
-                        {isFlagged ? "FLG Bedside" : "Call Doctor"}
+                        {isFlagged ? `Review req. ${flaggedAt}` : "Request MD review"}
                       </button>
                     </div>
                   </div>
@@ -2751,7 +2500,7 @@ ${deterioratingPatients.length > 0
                     }}
                     className={`mt-2 w-full py-2 px-3 rounded-xl border font-bold text-xs flex items-center justify-between transition-all duration-200 cursor-pointer ${
                       expandedMultimodalId[p.id]
-                        ? "bg-[#030613] text-cyan-400 border-cyan-550/40 shadow-inner"
+                        ? "bg-[#030613] text-cyan-400 border-cyan-500/40 shadow-inner"
                         : "bg-gradient-to-r from-slate-50 to-slate-100 hover:from-white hover:to-white text-med-primary border-med-primary/10 hover:border-med-primary/30 shadow-sm"
                     }`}
                   >
@@ -2781,7 +2530,7 @@ ${deterioratingPatients.length > 0
                     }}
                     className={`mt-2 w-full py-2 px-3 rounded-xl border font-bold text-xs flex items-center justify-between transition-all duration-200 cursor-pointer ${
                       expandedGestureId[p.id]
-                        ? "bg-[#020D12] text-teal-400 border-teal-550/45 shadow-inner"
+                        ? "bg-[#020D12] text-teal-400 border-teal-500/45 shadow-inner"
                         : "bg-gradient-to-r from-slate-50 to-slate-100 hover:from-white hover:to-white text-med-primary border-med-primary/10 hover:border-med-primary/30 shadow-sm"
                     }`}
                   >
@@ -3101,7 +2850,7 @@ ${deterioratingPatients.length > 0
                             `GESTURE [${gestureName.toUpperCase()}]`,
                             confidence,
                             severity === "RED" || severity === "critical" ? "critical" : "warning",
-                            "%"
+                            "% confidence"
                           );
                         }
                       }}
@@ -3198,10 +2947,15 @@ ${deterioratingPatients.length > 0
                     <div className="mt-3 bg-med-card border-l-2 border-med-primary rounded-r-lg p-3 text-xs flex flex-col gap-1.5 animate-fade-in select-text">
                       <div className="flex items-center justify-between border-b border-med-primary/10 pb-1.5">
                         <span className="font-bold text-med-primary flex items-center gap-1 uppercase tracking-wider text-[10px]">
-                          <Brain className="h-3 w-3 text-med-secondary" /> AI Bedside Triaged: {p.lastAIAssessment.risk}
+                          <Brain className="h-3 w-3 text-med-secondary" /> Bedside assessment: {p.lastAIAssessment.risk}
                         </span>
-                        <span className="text-[10px] text-med-text-mute font-mono font-bold">LST: {p.lastAIAssessment.timestamp}</span>
+                        <span className="text-[10px] text-med-text-mute font-mono font-bold">at {p.lastAIAssessment.timestamp}</span>
                       </div>
+                      {p.lastAIAssessment.source && (
+                        <span className="text-[9px] font-mono uppercase text-med-text-mute">
+                          Source: {SOURCE_LABEL[p.lastAIAssessment.source]}
+                        </span>
+                      )}
                       <p className="text-med-text-sec font-sans leading-relaxed text-[11px] font-medium italic">
                         "{p.lastAIAssessment.assessment}"
                       </p>
@@ -3292,7 +3046,9 @@ ${deterioratingPatients.length > 0
                   patients={patients}
                   selectedPatientId={selectedPatientId}
                   onSelectPatient={(id) => setSelectedPatientId(id)}
-                  onTriggerClinicalAlert={(pt: any, key, val, severity) => triggerAlert(pt, key, val, severity, "%")}
+                  onTriggerClinicalAlert={(pt: any, key, val, severity) =>
+                    triggerAlert(pt, key, val, severity, key.toUpperCase().startsWith("GESTURE") ? "% confidence" : "/100 risk index")
+                  }
                   ws={wsRef.current}
                   remoteDrawings={remoteDrawings}
                 />
@@ -3317,7 +3073,7 @@ ${deterioratingPatients.length > 0
             <div className="flex flex-col gap-5 animate-fade-in">
               <div className="flex items-center justify-between border-b border-[#EEF4FB] pb-3">
                 <h2 className="text-md uppercase font-bold text-med-primary tracking-wider flex items-center gap-2">
-                  <span className="w-1.5 h-4 bg-red-650 rounded-full inline-block"></span>
+                  <span className="w-1.5 h-4 bg-red-700 rounded-full inline-block"></span>
                   Internet of Medical Things (IoMT) PPG Vital Scanner
                 </h2>
                 <div className="text-xs text-med-text-sec bg-[#EEF4FB]/50 px-3 py-1 rounded-lg border border-[#0F2D52]/10 flex items-center gap-2 font-mono">
@@ -3328,6 +3084,7 @@ ${deterioratingPatients.length > 0
 
               <PpgSensorView
                 patients={patients}
+                initialPatientId={selectedPatientId}
                 onUpdatePatientVitals={(patientId, updatedVitals) => {
                   setPatients(prev => prev.map(p => {
                     if (p.id === patientId) {
@@ -3348,7 +3105,7 @@ ${deterioratingPatients.length > 0
 
           {activeTab === "aiCommandCenter" && (
             <div className="flex flex-col gap-5 animate-fade-in animate-duration-300">
-              <CareSyncAiCommandCenter />
+              <CareSyncAiCommandCenter livePatients={patients} />
             </div>
           )}
 
@@ -3356,12 +3113,21 @@ ${deterioratingPatients.length > 0
             <div className="flex flex-col gap-5 animate-fade-in">
               <div className="flex items-center justify-between border-b border-[#EEF4FB] pb-3">
                 <h2 className="text-md uppercase font-bold text-med-primary tracking-wider flex items-center gap-2">
-                  <span className="w-1.5 h-4 bg-red-650 rounded-full inline-block"></span>
-                  Interactive Patient Symptom Triage & Prediction (FastAPI REST Service)
+                  <span className="w-1.5 h-4 bg-red-700 rounded-full inline-block"></span>
+                  Interactive Patient Symptom Triage &amp; Prediction
                 </h2>
-                <div className="text-xs text-med-text-sec bg-[#EEF4FB]/50 px-3 py-1 rounded-lg border border-[#0F2D52]/10 flex items-center gap-2 font-mono">
-                  <span>CLINICAL REPORT STATUS: ONLINE</span>
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block animate-ping"></span>
+                <div
+                  className="text-xs text-med-text-sec bg-[#EEF4FB]/50 px-3 py-1 rounded-lg border border-[#0F2D52]/10 flex items-center gap-2 font-mono"
+                  title={serverHealth?.reachable ? "Triage runs on the /api server route." : "The /api server is unreachable; triage runs in this browser."}
+                >
+                  <span>
+                    TRIAGE API: {serverHealth === null ? "CHECKING…" : serverHealth.reachable ? "ONLINE" : "OFFLINE (IN-BROWSER ENGINE)"}
+                  </span>
+                  <span
+                    className={`h-2 w-2 rounded-full inline-block ${
+                      serverHealth === null ? "bg-slate-400" : serverHealth.reachable ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  ></span>
                 </div>
               </div>
 
@@ -3539,7 +3305,6 @@ ${deterioratingPatients.length > 0
                               isNoiseDetected: !pt.isNoiseDetected,
                               noiseReason: pt.isNoiseDetected ? "Normal Signal Quality" : "Artifact alert: Patient shivering detected in IoMT receiver."
                             } : pt));
-                            triggerAlert(p, "sensor_noise", p.vitals.spo2, "warning", "%");
                           }}
                           className={`flex-1 py-1 px-1.5 text-[9px] rounded font-mono cursor-pointer font-bold border transition duration-150 ${
                             p.isNoiseDetected 
@@ -3552,21 +3317,26 @@ ${deterioratingPatients.length > 0
                         
                         <button
                           onClick={() => {
-                            // Implements the "Time-To-Crash" calculations stress test directly
-                            setPatients(prev => prev.map(pt => pt.id === p.id ? { 
-                              ...pt, 
-                              vitals: {
+                            // Stress test: start a 90-second acute episode; alarms fire via the transition effect.
+                            const now = Date.now();
+                            setPatients(prev => prev.map(pt => {
+                              if (pt.id !== p.id) return pt;
+                              const crashTarget: Vitals = {
                                 ...pt.vitals,
                                 spo2: 81,
                                 heartRate: 132,
+                                systolic: 78,
+                                diastolic: 46,
                                 respiratoryRate: 28
-                              },
-                              trend: "deteriorating",
-                              timeToCrash: 7
-                            } : pt));
-                            triggerAlert(p, "spo2", 81, "critical", "%");
-                            triggerAlert(p, "hr", 132, "critical", "bpm");
-                            triggerAlert(p, "rr", 28, "critical", "/min");
+                              };
+                              return {
+                                ...pt,
+                                baseline: pt.baseline || pt.vitals,
+                                vitals: crashTarget,
+                                episode: { startedAt: now, recoverAt: now + 90000, target: crashTarget },
+                                trend: "deteriorating"
+                              };
+                            }));
                           }}
                           className="flex-1 py-1 px-1.5 text-[9px] font-mono bg-med-error/15 text-med-error border border-med-error/30 hover:bg-med-error/25 rounded cursor-pointer font-bold transition duration-150"
                         >
@@ -3577,6 +3347,12 @@ ${deterioratingPatients.length > 0
                   ))}
                 </div>
               </div>
+
+              {/* Synthetic cohort browser: search, export and inject records into live beds */}
+              <CohortExplorer
+                beds={patients.map(p => ({ id: p.id, name: p.name, ward: p.ward }))}
+                onInject={handleCaresyncInject}
+              />
 
               {/* Sandbox Patient Live Analytics matching filtered roster */}
               <div className="bg-[#FFFFFF] border border-[#EEF4FB] rounded-2xl p-5 shadow-sm text-med-text-prim">
@@ -3635,6 +3411,7 @@ ${deterioratingPatients.length > 0
               </div>
             </div>
           )}
+        </Suspense>
         </div>
 
         {/* 3. RIGHT SIDEBAR PANEL */}
@@ -3656,9 +3433,12 @@ ${deterioratingPatients.length > 0
                   "Low": "bg-med-success/20 border-med-success/45 hover:bg-med-success/30 text-white"
                 };
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={pt.id}
-                    className="flex items-center justify-between p-2.5 rounded-lg border text-xs gap-3 transition-all duration-150 cursor-pointer bg-[#1E4D8C]/50 border-white/10 hover:border-white/20"
+                    onClick={() => focusPatientCard(pt.id)}
+                    title={`Show ${pt.name} on the monitor grid`}
+                    className="w-full text-left flex items-center justify-between p-2.5 rounded-lg border text-xs gap-3 transition-all duration-150 cursor-pointer bg-[#1E4D8C]/50 border-white/10 hover:border-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4DA3FF]"
                   >
                     <div className="flex items-center gap-2 font-mono">
                       <span className="text-white/60 text-[10px]">#{idx + 1}</span>
@@ -3670,7 +3450,7 @@ ${deterioratingPatients.length > 0
                         {pRisk}
                       </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -3681,19 +3461,38 @@ ${deterioratingPatients.length > 0
             <h2 className="text-sm font-bold uppercase text-white tracking-wider border-b border-white/10 pb-2 flex items-center gap-1.5">
               <Activity className="h-4 w-4 text-med-accent" />
               Bedside Alerts Feed
+              {wardAlerts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ids = new Set(wardAlerts.map(a => a.id));
+                    if (wardAlerts.length > 1 && !window.confirm(`Resolve all ${wardAlerts.length} alerts${selectedWard !== "All" ? ` in ${selectedWard}` : ""}?`)) return;
+                    wardAlerts.forEach(a => {
+                      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                        wsRef.current.send(JSON.stringify({ type: "alert:resolve", payload: { alertId: alertMatchKey(a), resolvedBy: username } }));
+                      }
+                    });
+                    setAlerts(prev => prev.filter(a => !ids.has(a.id)));
+                  }}
+                  className="ml-auto text-[9px] font-mono font-bold uppercase px-2 py-0.5 rounded border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 transition cursor-pointer normal-case"
+                  title="Resolve every alert currently shown"
+                >
+                  Resolve all ({wardAlerts.length})
+                </button>
+              )}
             </h2>
             
             <div 
               ref={alertFeedRef}
               className="flex-1 overflow-y-auto mt-3 flex flex-col gap-2 pr-1"
             >
-              {alerts.length === 0 ? (
+              {wardAlerts.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-xs text-white/60 p-4 text-center">
-                  <span className="text-lg">🏥</span>
-                  <p className="mt-1">Telemetry systems online. Normal homeostatic profiles across all monitor channels.</p>
+                  <span className="text-lg" aria-hidden="true">🏥</span>
+                  <p className="mt-1">No unresolved alerts{selectedWard !== "All" ? ` in ${selectedWard}` : ""}.</p>
                 </div>
               ) : (
-                alerts.map((alt) => {
+                wardAlerts.map((alt) => {
                   const isArtifact = alt.isArtifact;
                   const analysis = alt.artifactAnalysis;
                   return (
@@ -3739,7 +3538,18 @@ ${deterioratingPatients.length > 0
                         </div>
                       ) : (
                         <p className="text-white/95 font-sans">
-                          Patient <strong className="font-semibold text-white">{alt.patientName} ({alt.patientId})</strong> {alt.vitalName} escalated to <strong className="font-bold underline text-white">{alt.value}</strong> index in {alt.ward}.
+                          {ALERT_LABELS[alt.vitalName] ? (
+                            <>
+                              <strong className="font-semibold text-white">{alt.patientName} ({alt.patientId})</strong>:{" "}
+                              {ALERT_LABELS[alt.vitalName]} {alt.direction === "fell" ? "fell to" : alt.direction === "rose" ? "rose to" : "is"}{" "}
+                              <strong className="font-bold underline text-white">{alt.value}</strong> · {alt.ward}
+                            </>
+                          ) : (
+                            <>
+                              <strong className="font-semibold text-white">{alt.patientName} ({alt.patientId})</strong>:{" "}
+                              {alt.vitalName.toLowerCase()} — <strong className="font-bold text-white">{alt.value}</strong> · {alt.ward}
+                            </>
+                          )}
                         </p>
                       )}
 
@@ -3752,7 +3562,8 @@ ${deterioratingPatients.length > 0
                               wsRef.current.send(JSON.stringify({
                                 type: "alert:resolve",
                                 payload: {
-                                  alertId: alt.id
+                                  alertId: alertMatchKey(alt),
+                                  resolvedBy: username
                                 }
                               }));
                             }
@@ -3775,11 +3586,13 @@ ${deterioratingPatients.length > 0
           <div className="bg-transparent flex flex-col gap-3">
             <h2 className="text-sm font-bold uppercase text-white tracking-wider border-b border-white/10 pb-2 flex items-center gap-1.5">
               <Sliders className="h-4 w-4 text-med-accent" />
-              Ward Statistics
+              Ward Statistics{selectedWard !== "All" ? ` — ${selectedWard}` : ""}
             </h2>
             <div className="grid grid-cols-2 gap-2 mt-1">
               <div className="bg-white p-2.5 rounded-xl border border-white/10 flex flex-col shadow-sm">
-                <span className="text-[10px] text-med-text-sec uppercase font-bold tracking-wide">Patients Total</span>
+                <span className="text-[10px] text-med-text-sec uppercase font-bold tracking-wide">
+                  Patients{selectedWard !== "All" ? ` (${selectedWard})` : ""}
+                </span>
                 <span className="text-xl font-mono font-bold text-med-primary mt-0.5">{totalPatients}</span>
               </div>
               <div className="bg-white p-2.5 rounded-xl border border-white/10 flex flex-col shadow-sm">
@@ -3791,7 +3604,11 @@ ${deterioratingPatients.length > 0
                 <span className="text-xl font-mono font-bold text-[#F59E0B] mt-0.5">{highCount}</span>
               </div>
               <div className="bg-white p-2.5 rounded-xl border border-white/10 flex flex-col shadow-sm">
-                <span className="text-[10px] text-med-success uppercase font-bold tracking-wide font-sans">Cohort Stable</span>
+                <span className="text-[10px] text-med-secondary uppercase font-bold tracking-wide font-sans">Moderate</span>
+                <span className="text-xl font-mono font-bold text-med-secondary mt-0.5">{moderateCount}</span>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-white/10 flex flex-col shadow-sm">
+                <span className="text-[10px] text-med-success uppercase font-bold tracking-wide font-sans">Low Risk</span>
                 <span className="text-xl font-mono font-bold text-med-success mt-0.5">{stableCount}</span>
               </div>
             </div>
@@ -3828,6 +3645,8 @@ ${deterioratingPatients.length > 0
               </div>
               <button
                 onClick={() => setIsShiftSummaryOpen(false)}
+                aria-label="Close handover report"
+                title="Close"
                 className="text-white/70 hover:text-white hover:bg-white/10 p-1.5 rounded-lg cursor-pointer transition animate-none"
               >
                 <X className="h-5 w-5" />
@@ -3841,27 +3660,27 @@ ${deterioratingPatients.length > 0
                 <div className="flex items-center gap-2">
                   <button
                     onClick={handleCopyHandover}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-750 transition flex items-center gap-1.5 cursor-pointer shadow-sm select-none"
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 transition flex items-center gap-1.5 cursor-pointer shadow-sm select-none"
                     title="Copy Markdown Report"
                   >
                     <Copy className="h-3.5 w-3.5 text-slate-500" />
-                    {handoverCopied ? "Copied!" : "Copy Report"}
+                    {handoverCopied ? "Copied!" : handoverCopyFailed ? "Press Ctrl/⌘+C" : "Copy Report"}
                   </button>
                   <button
-                    onClick={handlePrintHandover}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 hover:border-[#4DA3FF]/50 hover:bg-[#EEF4FB]/50 text-slate-750 transition flex items-center gap-1.5 cursor-pointer shadow-sm select-none"
-                    title="Save Report to PDF file"
+                    onClick={handleDownloadHandover}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-slate-200 hover:border-[#4DA3FF]/50 hover:bg-[#EEF4FB]/50 text-slate-700 transition flex items-center gap-1.5 cursor-pointer shadow-sm select-none"
+                    title="Download the report as a Markdown (.md) file"
                   >
                     <Download className="h-3.5 w-3.5 text-[#1E3A8A]" />
-                    Export PDF
+                    Download .md
                   </button>
                   <button
                     onClick={handlePrintHandover}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-med-primary text-white hover:bg-[#1E3A8A] transition flex items-center gap-1.5 cursor-pointer shadow-sm select-none"
-                    title="Trigger Print Form"
+                    title="Print, or choose “Save as PDF” in the print dialog"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Print Handover
+                    Print / Save PDF
                   </button>
                 </div>
               </div>
@@ -3872,14 +3691,23 @@ ${deterioratingPatients.length > 0
                 <div className="flex-1 flex flex-col items-center justify-center py-12 gap-3 text-med-text-sec font-sans">
                   <RotateCw className="h-8 w-8 text-med-secondary animate-spin" />
                   <p className="text-xs tracking-widest font-bold uppercase text-med-text-prim animate-pulse">GENERATING SENIOR CLINICAL HANDOVER SUMMARY...</p>
-                  <p className="text-[11px] font-sans text-center max-w-sm text-med-text-mute">Claude AI is compiling 8 patients telemetry snapshots and formatting sector prioritization diagnostics.</p>
+                  <p className="text-[11px] font-sans text-center max-w-sm text-med-text-mute">
+                    Compiling live telemetry for {patients.length} patients and ordering them by acuity.
+                  </p>
                 </div>
               ) : (
+                <>
+                {shiftSummarySource && (
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 -mb-2">
+                    Source: {SOURCE_LABEL[shiftSummarySource]}
+                  </p>
+                )}
                 <div id="handover-print-area" className="prose prose-xs max-w-none px-1 selection:bg-med-secondary/10 selection:text-med-primary">
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                     {shiftSummary.content || ""}
                   </ReactMarkdown>
                 </div>
+                </>
               )}
             </div>
 
@@ -3944,66 +3772,20 @@ ${deterioratingPatients.length > 0
         onRecordPatientSymptoms={async (symptoms) => {
           const targetPatientId = selectedPatientId || "PT-001";
           try {
-            // Append a new nurse note detailing the reported symptoms
-            const response = await fetch(`/api/patients/${targetPatientId}/notes`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({
-                note_text: `Voice recorded symptoms: ${symptoms}`,
-                author: username || "Staff Nurse"
-              })
-            });
-
-            if (response.ok) {
-              // Dispatch standard event to trigger active clipboard reloads locally
-              window.dispatchEvent(new CustomEvent("sync:notes", {
-                detail: { patientId: targetPatientId }
+            await addNote(targetPatientId, `Voice recorded symptoms: ${symptoms}`, username || "Staff Nurse");
+            window.dispatchEvent(new CustomEvent("sync:notes", { detail: { patientId: targetPatientId } }));
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              wsRef.current.send(JSON.stringify({
+                type: "note:sync",
+                payload: { patientId: targetPatientId, author: username || "Staff Nurse" }
               }));
-
-              // Send real-time synchronization packet via active WebSocket connection
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                wsRef.current.send(JSON.stringify({
-                  type: "note:sync",
-                  payload: {
-                    patientId: targetPatientId,
-                    author: username || "Staff Nurse"
-                  }
-                }));
-              }
             }
           } catch (err) {
-            console.error("Failed to post symptoms note via voice action:", err);
+            console.error("Failed to save voice-recorded symptoms note:", err);
           }
         }}
         onTriggerEmergencyAlert={(reason) => {
-          const timestampStr = new Date().toLocaleTimeString("en-US", { hour12: false });
-          const patientName = selectedPatientId ? (patients.find(pt => pt.id === selectedPatientId)?.name || "Eleanor Vance") : "Eleanor Vance";
-          
-          setEmergencyAlert({
-            isFiring: true,
-            reason: reason || "User expressed severe frustration/helplessness with daily tasks",
-            timestamp: timestampStr,
-            assignedStaff: "Sarah Jenkins, RN (Ward B Charge Lead)",
-            caretakerContact: "Dr. Allison Reed (Attending ICU Cardiologist) [Paging...]"
-          });
-
-          const newAlert: ClinicalAlert = {
-            id: `EMG-${Math.random().toString(36).substr(2, 5).toUpperCase()}`,
-            timestamp: timestampStr,
-            timestampStr: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-            patientId: selectedPatientId || "PT-001",
-            patientName: patientName,
-            ward: "ICU A",
-            vitalName: "PANIC ALERT",
-            value: reason || "Voice emergency trigger activated",
-            severity: "critical",
-            isArtifact: false
-          };
-
-          setAlerts(prev => [newAlert, ...prev].slice(0, 20));
-          setActiveAlertCount(c => c + 1);
+          raiseEmergency(reason || "Voice emergency trigger activated");
         }}
       />
 

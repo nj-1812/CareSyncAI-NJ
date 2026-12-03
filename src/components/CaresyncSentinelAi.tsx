@@ -678,7 +678,7 @@ export function CaresyncSentinelAi({ currentPatient, onDispatchSystemAlert }: Ca
             className={`p-1 rounded-md border transition cursor-pointer ${
               soundEnabled 
                 ? "bg-slate-900 border-slate-700 text-[#4DA3FF]" 
-                : "bg-slate-950 border-slate-850 text-slate-600 hover:text-slate-400"
+                : "bg-slate-950 border-slate-800 text-slate-600 hover:text-slate-400"
             }`}
             title={soundEnabled ? "Mute alert audio feedback" : "Enable alert audio feedback"}
           >
@@ -692,7 +692,7 @@ export function CaresyncSentinelAi({ currentPatient, onDispatchSystemAlert }: Ca
       {activeTab === "surveillance" ? (
         /* SURVEILLANCE TAB METRICS */
         <div className="grid grid-cols-2 gap-3 relative z-10">
-          <div className="bg-slate-900/40 border border-slate-850 rounded-xl p-3 flex flex-col justify-between overflow-hidden relative">
+          <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-3 flex flex-col justify-between overflow-hidden relative">
             <span className="text-[7.5px] font-mono uppercase text-slate-500 tracking-wider">Postural Risk Index</span>
             <div className="flex items-baseline gap-1 my-1">
               <span className={`text-3xl font-extrabold tracking-tighter ${
@@ -712,7 +712,7 @@ export function CaresyncSentinelAi({ currentPatient, onDispatchSystemAlert }: Ca
             </div>
           </div>
 
-          <div className="bg-slate-900/40 border border-slate-850 rounded-xl p-3 flex flex-col justify-between relative">
+          <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-3 flex flex-col justify-between relative">
             <span className="text-[7.5px] font-mono uppercase text-slate-500 tracking-wider">Camera Confidence %</span>
             <div className="flex items-baseline gap-1 my-1">
               <span className="text-3xl font-extrabold tracking-tighter text-teal-400 font-mono">
@@ -725,7 +725,7 @@ export function CaresyncSentinelAi({ currentPatient, onDispatchSystemAlert }: Ca
       ) : (
         /* GESTURE TAB METRICS */
         <div className="grid grid-cols-2 gap-3 relative z-10 animate-fade-in">
-          <div className="bg-slate-900/40 border border-slate-850 rounded-xl p-3 flex flex-col justify-between overflow-hidden relative">
+          <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-3 flex flex-col justify-between overflow-hidden relative">
             <span className="text-[7.5px] font-mono uppercase text-teal-400 tracking-wider font-bold">MediaPipe Hands Lock</span>
             <div className="flex items-baseline gap-1.5 my-1">
               <span className="text-3xl font-extrabold tracking-tighter text-teal-400 font-mono">
@@ -738,7 +738,7 @@ export function CaresyncSentinelAi({ currentPatient, onDispatchSystemAlert }: Ca
             </div>
           </div>
 
-          <div className="bg-slate-900/40 border border-slate-850 rounded-xl p-3 flex flex-col justify-between relative">
+          <div className="bg-slate-900/40 border border-slate-800 rounded-xl p-3 flex flex-col justify-between relative">
             <span className="text-[7.5px] font-mono uppercase text-slate-500 tracking-wider">Classification Stage</span>
             <div className="flex items-baseline gap-1 my-1">
               <span className={`text-lg font-bold truncate pr-1 tracking-tight ${
